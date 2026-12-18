@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
-import { basename, extname } from 'node:path'
-import type { ModelInspection, ModelPayload } from '@shared/types'
+import { basename, dirname, extname, resolve, sep } from 'node:path'
+import type { ModelInspection, ModelPayload, ModelResource } from '@shared/types'
 import { resolveModelPath } from './paths'
 
 interface GltfJson {
@@ -223,12 +223,77 @@ export function buildModelPayload(configuredPath: string): ModelPayload {
   try {
     const ext = extname(path).toLowerCase()
     if (ext === '.gltf') {
-      return { ok: false, error: 'Формат .gltf с внешними текстурами не поддерживается напрямую — пересохраните модель в .glb.', inspection }
+      return buildGltfPayload(path, inspection)
     }
     const data = new Uint8Array(readFileSync(path))
     const format = ext === '.fbx' ? 'fbx' : 'glb'
     return { ok: true, format, fileName: basename(path), data, inspection }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error), inspection }
+  }
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.bin': 'application/octet-stream',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ktx2': 'image/ktx2',
+  '.basis': 'application/octet-stream'
+}
+
+/**
+ * .gltf is JSON with external buffers/images. We read those files in main (restricted to the model's
+ * directory) and hand them to the renderer as blob resources, so no file:// fetch is needed.
+ */
+function buildGltfPayload(file: string, inspection: ModelInspection): ModelPayload {
+  const raw = readFileSync(file, 'utf8')
+  const json = JSON.parse(raw) as { buffers?: { uri?: string }[]; images?: { uri?: string }[] }
+  const baseDir = dirname(file)
+  const baseWithSep = baseDir.endsWith(sep) ? baseDir : baseDir + sep
+  const uris = new Set<string>()
+  for (const item of [...(json.buffers ?? []), ...(json.images ?? [])]) {
+    const uri = item?.uri
+    if (!uri || uri.startsWith('data:')) continue
+    if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) continue // http(s)/blob resources are left to the loader
+    uris.add(uri)
+  }
+  const resources: ModelResource[] = []
+  for (const uri of uris) {
+    let rel: string
+    try {
+      rel = decodeURIComponent(uri.split(/[?#]/)[0])
+    } catch {
+      rel = uri.split(/[?#]/)[0]
+    }
+    const target = resolve(baseDir, rel)
+    if (!target.startsWith(baseWithSep) && target !== baseDir) {
+      return { ok: false, error: `Ресурс .gltf выходит за пределы папки модели: ${uri}`, inspection }
+    }
+    try {
+      const st = statSync(target)
+      if (!st.isFile()) throw new Error('не файл')
+      if (st.size > 200 * 1024 * 1024) throw new Error('файл больше 200 МБ')
+      resources.push({
+        uri,
+        data: new Uint8Array(readFileSync(target)),
+        mime: MIME_BY_EXT[extname(target).toLowerCase()] ?? 'application/octet-stream'
+      })
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Не удалось прочитать внешний ресурс .gltf «${uri}»: ${error instanceof Error ? error.message : String(error)}`,
+        inspection
+      }
+    }
+  }
+  return {
+    ok: true,
+    format: 'gltf',
+    fileName: basename(file),
+    data: new Uint8Array(Buffer.from(raw, 'utf8')),
+    resources,
+    inspection
   }
 }

@@ -139,12 +139,20 @@ export interface ModelInspection {
   attribution: string | null
 }
 
+export interface ModelResource {
+  uri: string
+  data: Uint8Array
+  mime: string
+}
+
 export interface ModelPayload {
   ok: boolean
   error?: string
   format?: 'glb' | 'gltf' | 'fbx'
   fileName?: string
   data?: Uint8Array
+  /** External buffers/images for .gltf (resolved relative to the model directory by main). */
+  resources?: ModelResource[]
   inspection: ModelInspection
 }
 

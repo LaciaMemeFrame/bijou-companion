@@ -243,12 +243,53 @@ export class AvatarStage {
           } else {
             const loader = new GLTFLoader()
             loader.setMeshoptDecoder(MeshoptDecoder)
-            loader.parse(
-              buffer,
-              '',
-              (gltf) => resolve({ object: gltf.scene, animations: gltf.animations ?? [] }),
-              (error) => reject(error instanceof Error ? error : new Error(String(error)))
-            )
+            const blobUrls: string[] = []
+            const urlMap = new Map<string, string>()
+            if (format === 'gltf') {
+              // External .bin/.png resources were read by main; expose them to GLTFLoader as blob URLs.
+              for (const resource of payload.resources ?? []) {
+                const copy = resource.data.buffer.slice(resource.data.byteOffset, resource.data.byteOffset + resource.data.byteLength) as ArrayBuffer
+                const blobUrl = URL.createObjectURL(new Blob([copy], { type: resource.mime || 'application/octet-stream' }))
+                blobUrls.push(blobUrl)
+                const variants = new Set<string>([resource.uri, resource.uri.replace(/^\.\//, '')])
+                try {
+                  variants.add(decodeURIComponent(resource.uri))
+                  variants.add(decodeURIComponent(resource.uri).replace(/^\.\//, ''))
+                } catch {
+                  /* malformed escape — keep raw variants */
+                }
+                for (const variant of variants) urlMap.set(variant, blobUrl)
+              }
+              const manager = new THREE.LoadingManager()
+              manager.setURLModifier((url) => {
+                if (!url || url.startsWith('blob:') || url.startsWith('data:')) return url
+                const clean = url.replace(/^\.\//, '')
+                let decoded = clean
+                try {
+                  decoded = decodeURIComponent(clean)
+                } catch {
+                  /* ignore */
+                }
+                return urlMap.get(url) ?? urlMap.get(clean) ?? urlMap.get(decoded) ?? url
+              })
+              loader.manager = manager
+            }
+            const revoke = (): void => {
+              for (const url of blobUrls) URL.revokeObjectURL(url)
+            }
+            const onLoad = (gltf: { scene: THREE.Group; animations: THREE.AnimationClip[] }): void => {
+              revoke()
+              resolve({ object: gltf.scene, animations: gltf.animations ?? [] })
+            }
+            const onError = (error: unknown): void => {
+              revoke()
+              reject(error instanceof Error ? error : new Error(String(error)))
+            }
+            if (format === 'gltf') {
+              loader.parse(new TextDecoder('utf-8').decode(buffer), '', onLoad, onError)
+            } else {
+              loader.parse(buffer, '', onLoad, onError)
+            }
           }
         } catch (error) {
           reject(error instanceof Error ? error : new Error(String(error)))

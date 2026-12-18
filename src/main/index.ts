@@ -464,14 +464,17 @@ async function init(): Promise<void> {
   setupTray()
 
   const accel = 'CommandOrControl+Alt+Space'
-  try {
-    const ok = globalShortcut.register(accel, () => {
-      windows.focusPanel()
-      windows.toPanel(IPC.evPttToggle)
-    })
-    if (!ok) log('shortcut', `failed to register ${accel}`)
-  } catch (error) {
-    log('shortcut', error)
+  if (!process.env.BIJOU_SMOKE) {
+    // Automated smoke runs must not steal the push-to-talk hotkey from a real running instance.
+    try {
+      const ok = globalShortcut.register(accel, () => {
+        windows.focusPanel()
+        windows.toPanel(IPC.evPttToggle)
+      })
+      if (!ok) log('shortcut', `failed to register ${accel}`)
+    } catch (error) {
+      log('shortcut', error)
+    }
   }
 
   // Auto-connect Twitch if it was enabled in the previous session.

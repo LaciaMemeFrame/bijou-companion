@@ -19,7 +19,8 @@
     "test:llm": "node scripts/llm-integration-test.mjs",
     "test:opencode": "node scripts/opencode-planner-test.mjs",
     "test:voice": ".venv\\Scripts\\python.exe scripts\\test-voice.py --stt",
-    "dist": "npm run build && electron-builder --win --x64"
+    "dist": "npm run build && electron-builder --win --x64",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "ws": "8.23.3"

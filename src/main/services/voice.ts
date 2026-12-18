@@ -260,6 +260,13 @@ export class VoiceService {
     return { audio, mime }
   }
 
+  /** After a lazy start caused by TTS/STT, fetch engine capabilities for the UI. */
+  private refreshCapabilitiesIfNeeded(): void {
+    if (Object.keys(this.engines).length === 0) {
+      void this.ping().catch(() => undefined)
+    }
+  }
+
   async synthesize(opts: SynthesizeOptions): Promise<SynthesizeResult> {
     mkdirSync(this.cacheDir, { recursive: true })
     const ext = opts.engine === 'silero' ? 'wav' : 'mp3'
@@ -267,6 +274,7 @@ export class VoiceService {
     try {
       const res = await this.synthesizeOnce(opts, outPath)
       if (this.state !== 'ready') this.setState('ready')
+      this.refreshCapabilitiesIfNeeded()
       return { ...res, engine: opts.engine }
     } catch (error) {
       if (opts.engine === 'silero') {
@@ -274,6 +282,7 @@ export class VoiceService {
         try {
           const fallbackPath = join(this.cacheDir, `tts-${randomUUID()}.mp3`)
           const res = await this.synthesizeOnce({ ...opts, engine: 'edge' }, fallbackPath)
+          this.refreshCapabilitiesIfNeeded()
           return { ...res, engine: 'edge' }
         } catch (fallbackError) {
           throw new Error(
@@ -303,6 +312,7 @@ export class VoiceService {
       },
       15 * 60 * 1000
     )
+    this.refreshCapabilitiesIfNeeded()
     return { text: String(res.text || '').trim(), language: res.language ? String(res.language) : undefined, elapsed: Number(res.elapsed ?? 0) }
   }
 

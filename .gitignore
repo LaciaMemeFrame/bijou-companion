@@ -62,6 +62,7 @@ logs/
 .tmp/
 tmp/
 smoke-out/
+smoke-out*/
 test-results/
 
 # Editors / OS

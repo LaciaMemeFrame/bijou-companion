@@ -47,6 +47,11 @@ def main():
     print(f"tts ({time.time() - t0:.2f}s):", json.dumps(tts, ensure_ascii=False))
 
     if "--stt" in sys.argv and tts.get("ok"):
+        stt_model = "tiny"
+        if "--model" in sys.argv:
+            idx = sys.argv.index("--model")
+            if idx + 1 < len(sys.argv):
+                stt_model = sys.argv[idx + 1]
         wav = os.path.join(out_dir, "voice-test-16k.wav")
         conv = subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", tts["path"], "-ar", "16000", "-ac", "1", wav],
@@ -56,7 +61,7 @@ def main():
             print("ffmpeg convert failed:", conv.stderr)
         else:
             t0 = time.time()
-            stt = request({"id": 3, "cmd": "stt", "path": wav, "model": "tiny", "device": "auto", "computeType": "int8", "language": "ru"}, timeout=600)
+            stt = request({"id": 3, "cmd": "stt", "path": wav, "model": stt_model, "device": "auto", "computeType": "int8", "language": "ru"}, timeout=900)
             print(f"stt ({time.time() - t0:.2f}s):", json.dumps(stt, ensure_ascii=False))
 
     try:

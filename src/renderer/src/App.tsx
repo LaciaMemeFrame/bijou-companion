@@ -554,10 +554,15 @@ export function App(): JSX.Element {
               <pre>{JSON.stringify(confirm.args, null, 2)}</pre>
             </details>
             <div className="modal-actions">
-              <button type="button" className="btn btn-secondary" onClick={() => void window.bijou.respondConfirm(confirm.id, false)}>
+              <button type="button" data-action="deny" className="btn btn-secondary" onClick={() => void window.bijou.respondConfirm(confirm.id, false)}>
                 Отклонить
               </button>
-              <button type="button" className={`btn ${confirm.danger === 'high' ? 'btn-danger' : 'btn-primary'}`} onClick={() => void window.bijou.respondConfirm(confirm.id, true)}>
+              <button
+                type="button"
+                data-action="approve"
+                className={`btn ${confirm.danger === 'high' ? 'btn-danger' : 'btn-primary'}`}
+                onClick={() => void window.bijou.respondConfirm(confirm.id, true)}
+              >
                 {confirm.danger === 'high' ? 'Понимаю риск — разрешить' : 'Разрешить'}
               </button>
             </div>

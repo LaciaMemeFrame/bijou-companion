@@ -90,6 +90,7 @@ async function collectStatuses(): Promise<Statuses> {
 }
 
 function emitVoiceStatus(status: VoiceStatus): void {
+  log('voice-status', `state=${status.sidecarState} engines=${JSON.stringify(status.engines)} sttReady=${status.sttReady}`)
   if (windows) windows.toPanel(IPC.evStatus, { voice: status })
 }
 
@@ -488,7 +489,9 @@ async function init(): Promise<void> {
       settingsStore,
       getOverlayReport: () => lastOverlayReport,
       outDir: process.env.BIJOU_SMOKE_OUT || join(getDevRoot(), 'smoke-out'),
-      userDataDir
+      userDataDir,
+      opencode,
+      github
     })
     return
   }

@@ -506,6 +506,10 @@ export class ChatService {
       this.clearTwitchQueue()
       return
     }
+    if (!next.twitch.channel.trim()) {
+      if (this.twitch.status().state !== 'disconnected') this.twitch.disconnect()
+      return
+    }
     const channelChanged = prev.twitch.channel !== next.twitch.channel
     const st = this.twitch.status()
     if (!was || channelChanged || st.state === 'disconnected' || st.state === 'error') {

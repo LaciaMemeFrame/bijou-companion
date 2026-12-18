@@ -16,6 +16,8 @@
     "inspect:model": "node scripts/inspect-model.mjs \"assets/model/source/KosekiBijou_SleepSuit_sk3fb.glb\"",
     "autopush": "node scripts/autopush.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "test:llm": "node scripts/llm-integration-test.mjs",
+    "test:voice": ".venv\\Scripts\\python.exe scripts\\test-voice.py --stt",
     "dist": "npm run build && electron-builder --win --x64"
   },
   "dependencies": {

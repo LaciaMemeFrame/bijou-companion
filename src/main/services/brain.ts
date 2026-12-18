@@ -43,10 +43,32 @@ interface StreamedToolCall {
   arguments: string
 }
 
+interface PlannedToolCall {
+  name: string
+  arguments: Record<string, unknown>
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Tools still available when the user delegates all modifying actions to the OpenCode agent. */
-const OPENCODE_ONLY_TOOLS = new Set(['opencode_task', 'remember_fact', 'set_emotion', 'list_directory', 'read_file', 'open_url'])
+const OPENCODE_ONLY_TOOLS = new Set([
+  'opencode_task',
+  'remember_fact',
+  'set_emotion',
+  'list_directory',
+  'read_file',
+  'open_url',
+  'open_app',
+  'open_folder',
+  'take_screenshot'
+])
+
+/**
+ * Cheap pre-filter: only messages that look like a PC action go through the OpenCode PC planner
+ * (an extra CLI call). Normal chatter goes straight to the persona response.
+ */
+const PC_ACTION_HINT_RE =
+  /(откр(ой|ыть|ой-ка)|закр(ой|ыть)|запуст(и|ить)|включ(и|ить)|выключ(и|ить)|созда(й|ть)|запиш(и|и)|прочита(й|ть)|покаж(и|и)|найд(и|и)|удал(и|ить)|перемест(и|ить)|переимену(й|ть)|скопиру(й|ть)|выполн(и|ить)|нажм(и|и)|набер(и|и)|скриншот|скрин|снимок|проводник|папк|файл|диск|каталог|ссылк|сайт|браузер|программ|приложен|команд|терминал|powershell|редактор|реестр|настройк|компьютер|рабоч\w* стол|калькулятор|блокнот|notepad|explorer|excel|word|steam|discord|telegram|телеграм|youtube|ютуб|\bopen\b|\blaunch\b|\bscreenshot\b|\bfolder\b|\bfile\b|\bdesktop\b|\bterminal\b)/i
 
 const DEMO_DEFAULT = [
   '[emotion:smirk] Я бы ответила что-то умное, но у меня в демо-режиме вместо мозгов — блестящий кристалл. Подключи API-ключ в настройках, и я развернусь на полную!',
@@ -277,6 +299,111 @@ export class BrainService {
     return accent
   }
 
+  /** Extracts a JSON tool plan from an OpenCode planner reply (tolerates code fences and stray text). */
+  private parsePlannedCalls(text: string): PlannedToolCall[] {
+    if (!text) return []
+    let body = text.trim()
+    const fence = body.match(/```(?:json)?\s*([\s\S]*?)```/i)
+    if (fence) body = fence[1].trim()
+    let parsed: unknown = null
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      const start = body.indexOf('{')
+      const end = body.lastIndexOf('}')
+      if (start >= 0 && end > start) {
+        try {
+          parsed = JSON.parse(body.slice(start, end + 1))
+        } catch {
+          parsed = null
+        }
+      }
+    }
+    if (!parsed || typeof parsed !== 'object') return []
+    const obj = parsed as Record<string, unknown>
+    const rawCalls: unknown[] = Array.isArray(obj.tool_calls)
+      ? obj.tool_calls
+      : Array.isArray(obj.calls)
+        ? obj.calls
+        : typeof obj.name === 'string'
+          ? [obj]
+          : []
+    const calls: PlannedToolCall[] = []
+    for (const raw of rawCalls.slice(0, 5)) {
+      if (!raw || typeof raw !== 'object') continue
+      const c = raw as Record<string, unknown>
+      const name = String(c.name ?? c.tool ?? '').trim()
+      let args: unknown = c.arguments ?? c.args ?? c.parameters ?? {}
+      if (typeof args === 'string') {
+        try {
+          args = JSON.parse(args)
+        } catch {
+          args = {}
+        }
+      }
+      if (!name || !args || typeof args !== 'object' || Array.isArray(args)) continue
+      calls.push({ name, arguments: args as Record<string, unknown> })
+    }
+    return calls
+  }
+
+  /**
+   * OpenCode as a brain does not accept OpenAI-style `tools` arrays, so for PC requests we ask the CLI
+   * for a strict JSON plan, execute the planned Bijou tools (with the usual confirmation gate), and
+   * only then ask OpenCode to comment on the results in character.
+   */
+  private async planOpencodeTools(req: BrainCompletionRequest, tools: typeof TOOL_DEFINITIONS, settings: Settings): Promise<PlannedToolCall[]> {
+    const userText = req.userText.trim()
+    if (!PC_ACTION_HINT_RE.test(userText)) return []
+    const toolLines = tools
+      .map((t) => `- ${t.function.name}: ${t.function.description}\n  parameters: ${JSON.stringify(t.function.parameters)}`)
+      .join('\n')
+    const recent = req.history
+      .slice(-4)
+      .map((h) => `${h.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${h.content.replace(/\s+/g, ' ').slice(0, 300)}`)
+      .join('\n')
+    const prompt = `Ты — планировщик действий ПК для 3D-компаньона Биджу. Проанализируй последнее сообщение пользователя и реши, какие действия на компьютере нужно выполнить.
+Верни ТОЛЬКО JSON-объект без markdown, без пояснений и без вызова собственных инструментов:
+{"tool_calls":[{"name":"имя_инструмента","arguments":{...}}]}
+Если пользователь просто болтает, задаёт вопрос или просит то, что не требует действий на ПК — верни {"tool_calls":[]}.
+НЕ вызывай bash, read, write, edit, glob, grep и другие свои инструменты — ты только составляешь план для инструментов Биджу.
+
+Доступные инструменты:
+${toolLines}
+
+Правила:
+- «открой проводник» / «открой папку» → open_app {"app":"explorer"} или open_folder {"path":"..."}; алиасы путей: desktop, documents, downloads, home.
+- «открой сайт/ютуб/ссылку» → open_url {"url":"https://..."} (добавь https://, если схемы нет).
+- «сделай скриншот» → take_screenshot {}.
+- «какие файлы в папке X» → list_directory {"path":"..."}.
+- «прочитай файл» → read_file; «создай/запиши файл» → write_file; «удали» → delete_path (в корзину).
+- «выполни команду» → run_shell {"command":"...","reason":"..."}.
+- Сложная многошаговая задача (написать код, разобрать проект, несколько действий подряд) → opencode_task {"task":"подробное описание задачи"}.
+- Не более 4 инструментов. Если не хватает данных (например, непонятно, какую папку открыть) — верни пустой список.
+- Пути Windows указывай как C:\\\\... или алиасы.
+
+Недавние сообщения:
+${recent || '(нет)'}
+
+Сообщение пользователя: ${userText}
+
+Твой JSON:`
+    const res = await this.opencode.run(prompt, {
+      cwd: getDevRoot(),
+      title: 'Bijou PC plan',
+      model: settings.brain.opencodeModel || undefined,
+      autoApprove: false,
+      timeoutMs: 90_000
+    })
+    if (!res.ok && !res.text) {
+      this.log(`PC planner failed: ${res.error || 'no response'}`)
+      return []
+    }
+    const calls = this.parsePlannedCalls(res.text)
+    this.log(`PC plan for "${userText.slice(0, 70)}": ${JSON.stringify(calls).slice(0, 600)}`)
+    return calls
+  }
+
   async complete(req: BrainCompletionRequest): Promise<BrainCompletionResult> {
     const settings = req.runtime.settings
     const brain = settings.brain
@@ -293,24 +420,67 @@ export class BrainService {
     }
 
     if (provider === 'opencode') {
-      const transcript = [
-        req.systemPrompt,
+      const parts: string[] = [req.systemPrompt]
+      let toolRounds = 0
+
+      if (req.allowTools && settings.brain.toolsEnabled) {
+        const planTools = brain.pcEngine === 'opencode' ? TOOL_DEFINITIONS.filter((t) => OPENCODE_ONLY_TOOLS.has(t.function.name)) : TOOL_DEFINITIONS
+        let calls: PlannedToolCall[] = []
+        try {
+          calls = await this.planOpencodeTools(req, planTools, settings)
+        } catch (error) {
+          this.log(`PC planner error: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        const outputs: string[] = []
+        for (const call of calls) {
+          toolRounds++
+          let result: ToolResult
+          if (!TOOL_NAMES.has(call.name)) {
+            result = { ok: false, error: `Инструмент «${call.name}» не существует` }
+            req.runtime.notify({ phase: 'error', tool: call.name, detail: result.error ?? 'Ошибка', ok: false })
+          } else if (brain.pcEngine === 'opencode' && !OPENCODE_ONLY_TOOLS.has(call.name)) {
+            result = { ok: false, error: `В режиме «Только OpenCode» инструмент ${call.name} отключён — используй opencode_task.` }
+            req.runtime.notify({ phase: 'error', tool: call.name, detail: result.error ?? 'Ошибка', ok: false })
+          } else {
+            result = await executeTool(call.name, call.arguments, req.runtime)
+          }
+          const payload = result.ok
+            ? { ok: true, ...(typeof result.data === 'object' && result.data !== null ? (result.data as object) : { result: result.data ?? 'Готово' }) }
+            : { ok: false, denied: result.denied || false, error: result.error || 'Ошибка' }
+          outputs.push(`Инструмент: ${call.name}\nАргументы: ${JSON.stringify(call.arguments)}\nРезультат: ${JSON.stringify(payload).slice(0, 3000)}`)
+        }
+        if (outputs.length) {
+          parts.push(
+            '',
+            'РЕЗУЛЬТАТЫ ТОЛЬКО ЧТО ВЫПОЛНЕННЫХ ДЕЙСТВИЙ НА ПК (по просьбе пользователя):',
+            outputs.join('\n\n'),
+            '',
+            'Кратко и живо прокомментируй результат от лица персонажа. Если действие было отклонено пользователем — не повторяй его. Не вызывай инструменты и не дублируй команды.'
+          )
+        } else {
+          parts.push('', 'Сейчас не выполняй никаких инструментов и действий на ПК — просто ответь пользователю как персонаж.')
+        }
+      } else {
+        parts.push('', 'Сейчас не выполняй никаких инструментов и действий на ПК — просто ответь пользователю как персонаж.')
+      }
+
+      parts.push(
         '',
         ...req.history.map((h) => `${h.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${h.content}`),
         `Пользователь: ${req.userText}`,
         '',
-        'Ответь одним сообщением от лица персонажа, без markdown и без выполнения инструментов.'
-      ].join('\n')
-      const res = await this.opencode.run(transcript, {
+        'Ответь одним сообщением от лица персонажа, без markdown и без вызова инструментов.'
+      )
+      const res = await this.opencode.run(parts.join('\n'), {
         cwd: getDevRoot(),
-        title: 'Bijou chat',
+        title: toolRounds > 0 ? 'Bijou PC result' : 'Bijou chat',
         model: brain.opencodeModel || undefined,
         autoApprove: false,
         timeoutMs: 180_000,
         onText: (delta) => req.onDelta(delta)
       })
       if (!res.ok && !res.text) throw new Error(res.error || 'OpenCode CLI не ответил')
-      return { text: res.text, provider, toolRounds: 0 }
+      return { text: res.text, provider, toolRounds }
     }
 
     const messages = this.buildMessages(req)

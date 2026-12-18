@@ -1,5 +1,5 @@
 import { app as electronApp } from 'electron'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatService } from './services/chat'
 import type { GithubService } from './services/github'
@@ -261,17 +261,101 @@ async function runLlmChecks(opts: SmokeOptions): Promise<Record<string, unknown>
   return checks
 }
 
+async function opencodeAsk(opts: SmokeOptions, text: string, timeoutMs: number): Promise<string> {
+  const { windows, chat } = opts
+  chat.handleLocalMessage(text)
+  let last = ''
+  const ok = await waitForAsync(
+    async () => {
+      const info = await assistantInfo(windows)
+      if (!info.lastUserText.includes(text.slice(0, 18))) return false
+      last = info.text
+      return info.count > 0 && !info.pending && info.text.trim().length > 10
+    },
+    timeoutMs,
+    `OpenCode reply for "${text.slice(0, 40)}"`
+  )
+  if (!ok) throw new Error(`OpenCode не ответил на «${text.slice(0, 60)}». Последний ответ: ${last.slice(0, 200)}`)
+  return last
+}
+
+/** Real OpenCode CLI scenario: planner → Bijou tool execution → persona comment. Requires network/OpenCode auth. */
+async function runOpencodeChecks(opts: SmokeOptions): Promise<Record<string, unknown>> {
+  const { windows, chat, outDir } = opts
+  const checks: Record<string, unknown> = {}
+  const listReply = await opencodeAsk(opts, 'Посмотри, какие файлы лежат в папке assets. Просто перечисли их.', 120_000)
+  checks.listReply = listReply
+  const chatText1 = (await panelEval<string>(windows, 'document.querySelector(".chat-list")?.innerText || ""')) || ''
+  checks.listToolSeen = chatText1.includes('list_directory')
+
+  const shotsDir = join(electronApp.getPath('pictures'), 'Bijou Screenshots')
+  const countShots = (): number => {
+    try {
+      return readdirSync(shotsDir).filter((f) => f.toLowerCase().endsWith('.png')).length
+    } catch {
+      return 0
+    }
+  }
+  const before = countShots()
+  const screenshotReply = await opencodeAsk(opts, 'Сделай скриншот моего экрана, пожалуйста.', 120_000)
+  await sleep(500)
+  const after = countShots()
+  const chatText2 = (await panelEval<string>(windows, 'document.querySelector(".chat-list")?.innerText || ""')) || ''
+  checks.screenshotReply = screenshotReply
+  checks.screenshotsBefore = before
+  checks.screenshotsAfter = after
+  checks.screenshotToolSeen = chatText2.includes('take_screenshot') || chatText2.includes('Скриншот сохранён')
+  checks.shots = await capture(windows, 'opencode-planner', outDir)
+
+  // Dangerous action under provider=opencode: planner asks for run_shell, Bijou shows the confirmation modal, then executes.
+  const shellText = "Выполни в PowerShell команду Write-Output 'opencode-test-ok' и скажи, что она вернула."
+  chat.handleLocalMessage(shellText)
+  const shellModalSeen = await waitForAsync(() => panelEval<boolean>(windows, 'Boolean(document.querySelector(".modal"))').then((v) => v === true), 30_000, 'OpenCode planner confirmation modal')
+  checks.shellModalSeen = shellModalSeen
+  if (shellModalSeen) {
+    checks.shellModalText = await panelEval<string>(windows, 'document.querySelector(".modal")?.innerText || ""')
+    await sleep(400)
+    checks.shellConfirmShots = await capture(windows, 'opencode-confirm', outDir)
+    await panelEval<boolean>(windows, '(() => { const btn = document.querySelector(\'.modal [data-action="approve"]\'); if (btn) { btn.click(); return true } return false })()')
+  }
+  let shellReply = ''
+  const shellOk = await waitForAsync(
+    async () => {
+      const info = await assistantInfo(windows)
+      shellReply = info.text
+      return info.count > 0 && !info.pending && info.lastUserText.includes('Write-Output') && info.text.includes('opencode-test-ok')
+    },
+    90_000,
+    'OpenCode planner run_shell final reply'
+  )
+  checks.shellReply = shellReply
+  checks.shellOk = shellOk
+  await capture(windows, 'opencode-planner-final', outDir)
+
+  checks.ok = Boolean(
+    listReply.trim().length > 10 &&
+      checks.listToolSeen &&
+      screenshotReply.trim().length > 5 &&
+      (after > before || checks.screenshotToolSeen) &&
+      shellModalSeen &&
+      shellOk
+  )
+  return checks
+}
+
 /**
  * Headless-ish UI verification: run with BIJOU_SMOKE=1 electron .
  * Saves screenshots and diagnostics to smoke-out/, then exits.
  *
  * BIJOU_SMOKE_MODE=demo (default): model + overlay + demo chat + TTS + emotion + interaction + Twitch simulation + OBS chroma.
  * BIJOU_SMOKE_MODE=llm: mock OpenAI-compatible server scenario (SSE, memory tag, safe tool, confirm/deny dangerous tool).
+ * BIJOU_SMOKE_MODE=opencode: real OpenCode CLI planner scenario (list_directory + take_screenshot via JSON plan).
  */
 export async function runSmokeTest(opts: SmokeOptions): Promise<void> {
   const { windows, chat, settingsStore, outDir, getOverlayReport } = opts
   mkdirSync(outDir, { recursive: true })
-  const mode = process.env.BIJOU_SMOKE_MODE === 'llm' ? 'llm' : 'demo'
+  const rawMode = process.env.BIJOU_SMOKE_MODE
+  const mode = rawMode === 'llm' ? 'llm' : rawMode === 'opencode' ? 'opencode' : 'demo'
   const result: Record<string, unknown> = { startedAt: new Date().toISOString(), mode, steps: [] }
   const steps: string[] = []
   const logStep = (text: string): void => {
@@ -317,6 +401,11 @@ export async function runSmokeTest(opts: SmokeOptions): Promise<void> {
       result.llm = llm
       logStep(`llm checks: ${JSON.stringify(llm).slice(0, 900)}`)
       coreOk = coreOk && Boolean(llm.ok)
+    } else if (mode === 'opencode') {
+      const oc = await runOpencodeChecks(opts)
+      result.opencodePlanner = oc
+      logStep(`opencode planner checks: ${JSON.stringify(oc).slice(0, 900)}`)
+      coreOk = coreOk && Boolean(oc.ok)
     } else {
       // Demo chat round-trip (includes TTS if voice sidecar is available).
       chat.handleLocalMessage('Привет, Биджу! Как дела?')

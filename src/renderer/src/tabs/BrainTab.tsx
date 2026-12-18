@@ -157,8 +157,10 @@ export function BrainTab(props: BrainTabProps): JSX.Element {
         )}
         {b.provider === 'opencode' && (
           <p className="muted-text">
-            В этом режиме ответы генерирует локальный CLI OpenCode (с вашей настроенной моделью). Это не ролевой чат: агент отвечает как coding-ассистент. Для живого
-            характера лучше выбрать OpenAI-совместимый API, а OpenCode использовать как инструмент ПК ниже.
+            OpenCode CLI — полноценный мозг Биджу в этом режиме: он отвечает от лица персонажа, а когда ты просишь что-то сделать на ПК («открой Проводник»,
+            «сделай скриншот», «посмотри файлы», «запусти команду»), сначала строит план из инструментов ниже, затем Bijou выполняет его (опасные действия — только
+            после твоего подтверждения), и OpenCode комментирует результат. Для сложных задач используется <code>opencode_task</code>. API-ключи не нужны —
+            достаточно установленного и авторизованного OpenCode CLI.
           </p>
         )}
 
@@ -218,7 +220,7 @@ export function BrainTab(props: BrainTabProps): JSX.Element {
             onClick={() => props.onPatch({ brain: { pcEngine: 'builtin' } })}
           >
             <strong>Встроенные инструменты + OpenCode</strong>
-            <span>open_app, open_url, list_directory, read_file, write_file, delete_path (в корзину), run_shell (PowerShell), opencode_task.</span>
+            <span>open_app, open_folder, open_url, take_screenshot, list_directory, read_file, write_file, delete_path (в корзину), run_shell (PowerShell), opencode_task.</span>
           </button>
           <button
             type="button"
@@ -237,7 +239,9 @@ export function BrainTab(props: BrainTabProps): JSX.Element {
         />
         <div className="tool-list">
           <span className="chip">open_app</span>
+          <span className="chip">open_folder</span>
           <span className="chip">open_url</span>
+          <span className="chip">take_screenshot</span>
           <span className="chip">list_directory</span>
           <span className="chip">read_file</span>
           <span className="chip chip-warn">write_file · подтверждение</span>

@@ -79,10 +79,10 @@ export const PROVIDER_PRESETS: Record<BrainProvider, ProviderPreset> = {
   opencode: {
     id: 'opencode',
     label: 'OpenCode CLI (агент)',
-    description: 'Ответы через локальный CLI OpenCode. Для ролевого чата лучше OpenAI-совместимый провайдер, а OpenCode использовать как инструмент ПК.',
+    description: 'OpenCode как мозг и исполнитель: отвечает от лица Биджу, а для действий на ПК строит план из инструментов Bijou (Проводник, скриншоты, файлы, PowerShell, opencode_task) с подтверждениями.',
     defaults: { baseUrl: '', model: '' },
     needsKey: false,
-    supportsTools: false
+    supportsTools: true
   }
 }
 

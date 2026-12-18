@@ -1,6 +1,6 @@
 {
   "name": "bijou-companion",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Bijou Companion — живой 3D ИИ-компаньон поверх рабочего стола: голос, OpenCode, Twitch и OBS",
   "author": "LaciaMemeFrame",
@@ -17,6 +17,7 @@
     "autopush": "node scripts/autopush.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test:llm": "node scripts/llm-integration-test.mjs",
+    "test:opencode": "node scripts/opencode-planner-test.mjs",
     "test:voice": ".venv\\Scripts\\python.exe scripts\\test-voice.py --stt",
     "dist": "npm run build && electron-builder --win --x64"
   },

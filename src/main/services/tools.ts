@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
-import { shell } from 'electron'
+import { app, clipboard, ClipboardItem, desktopCapturer, screen, shell } from 'electron'
 import type { ConfirmRequest, Emotion, Settings, ToolActivity } from '@shared/types'
 import { expandHome, getDevRoot, runCommand } from '../paths'
 import type { ConfirmService } from './confirm'
@@ -57,6 +57,27 @@ export const TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
         required: ['url'],
         additionalProperties: false
       }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_folder',
+      description: 'Открыть папку в Проводнике Windows. Поддерживает алиасы desktop, documents, downloads, home и пустой путь (домашняя папка). Безопасное действие.',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'Путь к папке или алиас, например downloads или C:\\Users\\dimas\\Desktop' } },
+        required: [],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'take_screenshot',
+      description: 'Сделать снимок основного экрана, сохранить PNG в Pictures\\Bijou Screenshots и скопировать картинку в буфер обмена. Безопасное действие.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
     }
   },
   {
@@ -372,7 +393,10 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
     case 'list_directory':
     case 'read_file':
     case 'delete_path':
+    case 'open_folder':
       return String(args.path ?? '')
+    case 'take_screenshot':
+      return 'основной экран'
     case 'write_file':
       return `${String(args.path ?? '')} (${String(args.content ?? '').length} симв.)`
     case 'run_shell':
@@ -393,6 +417,9 @@ function summarizeResult(data: unknown): string {
   if (typeof data === 'string') return data.slice(0, 160)
   const obj = data as Record<string, unknown>
   if (typeof obj.message === 'string') return obj.message
+  if (typeof obj.savedTo === 'string') return `Скриншот сохранён: ${obj.savedTo}`
+  if (typeof obj.opened === 'string') return `Открыто: ${obj.opened}`
+  if (typeof obj.launched === 'string') return `Запущено: ${obj.launched}`
   if (Array.isArray(obj.entries)) return `Элементов: ${obj.entries.length}`
   if (typeof obj.text === 'string') return obj.text.slice(0, 160)
   return safeJson(data).slice(0, 160)
@@ -414,6 +441,44 @@ async function runTool(name: string, args: Record<string, unknown>, runtime: Too
       if (!['http:', 'https:'].includes(url.protocol)) return { ok: false, error: 'Разрешены только http/https ссылки' }
       await shell.openExternal(url.toString())
       return { ok: true, data: { opened: url.toString() } }
+    }
+
+    case 'open_folder': {
+      const dir = resolveUserPath(String(args.path ?? ''), homedir())
+      if (!existsSync(dir) || !statSync(dir).isDirectory()) return { ok: false, error: `Папка не найдена: ${dir}` }
+      try {
+        const child = spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore', windowsHide: true })
+        child.unref()
+        return { ok: true, data: { opened: dir } }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
+    case 'take_screenshot': {
+      const primary = screen.getPrimaryDisplay()
+      const scale = primary.scaleFactor || 1
+      const width = Math.round(primary.size.width * scale)
+      const height = Math.round(primary.size.height * scale)
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width, height }, fetchWindowIcons: false })
+      const source = sources.find((s) => String(s.display_id) === String(primary.id)) ?? sources[0]
+      if (!source || source.thumbnail.isEmpty()) return { ok: false, error: 'Не удалось получить изображение экрана' }
+      const dir = join(app.getPath('pictures'), 'Bijou Screenshots')
+      mkdirSync(dir, { recursive: true })
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+      const file = join(dir, `screenshot-${stamp}.png`)
+      const png = source.thumbnail.toPNG()
+      writeFileSync(file, png)
+      let copied = false
+      try {
+        const blob = new Blob([new Uint8Array(png)], { type: 'image/png' })
+        await clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        copied = true
+      } catch {
+        /* clipboard may be busy — the file is still saved */
+      }
+      const size = source.thumbnail.getSize()
+      return { ok: true, data: { savedTo: file, copiedToClipboard: copied, width: size.width, height: size.height } }
     }
 
     case 'list_directory':

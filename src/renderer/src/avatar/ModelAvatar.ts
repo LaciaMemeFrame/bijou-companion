@@ -157,7 +157,7 @@ export class ModelAvatar implements AvatarController {
   private readonly armUniforms = {
     angleL: { value: 62 * DEG },
     angleR: { value: 62 * DEG },
-    pivot: { value: new THREE.Vector3(0.56, 3.51, -0.01) }
+    pivot: { value: new THREE.Vector3(0.5, 3.5, -0.01) }
   }
   private readonly armProxyPivots: { pivot: THREE.Group; side: number }[] = []
   private armAngleL = 62 * DEG
@@ -316,7 +316,7 @@ export class ModelAvatar implements AvatarController {
       this.root.updateMatrixWorld(true)
       if (isKosekiLike && armCandidates.length) {
         this.setupArmSkinning(armCandidates)
-        notes.push(`Виртуальные руки: ${armCandidates.length} меш. (Body/Ao/Hand_gems/Vong_tay), T-поза опущена в естественную стойку; шейдерная деформация + raycast-прокси.`)
+        notes.push(`Виртуальные руки: ${armCandidates.length} меш. (Body/Ao/Hand_gems/Vong_tay); оболочки рукавов, рук и кистей вращаются целиком вокруг плеча (без растяжения и разрывов), T-поза опущена в естественную стойку; raycast-прокси.`)
       }
       notes.push(`Процедурный виртуальный риг: голова (${headCount} меш.), тело (${bodyCount} меш.), волосы (${this.hairPivots.length}), крылья (${this.wingPivots.length}).`)
     } else if (this.clips.length) {
@@ -389,13 +389,83 @@ export class ModelAvatar implements AvatarController {
 
   /**
    * Lowers the arms of a static T-pose model without a skeleton.
-   * Body, sleeves and wrist accessories get a vertex-shader rotation around the shoulder pivot,
-   * blended smoothly by |x| in the model's rest coordinates. Invisible capsules follow the same
-   * angles so click-through raycasting matches the posed silhouette instead of the T-pose ghost.
+   *
+   * The mesh is a set of disconnected shells: in `Ao` the sleeves are separate islands from the dress,
+   * and in `Body` the arm tubes, hands and fingers are separate islands from the torso. We detect these
+   * islands by connected components and mark every sleeve/arm/hand island with the custom `aArm`
+   * attribute (weight + side), so the vertex shader rotates whole shells rigidly around the shoulder.
+   * Partial weights across the sleeve–torso boundary were what caused creases, spikes and holes; now the
+   * torso shells are never touched, sleeves and arm tubes stay rigid (no stretch, folds or gaps), and
+   * invisible capsules follow the same angles for accurate click-through raycasting.
    */
   private setupArmSkinning(armMeshes: THREE.Mesh[]): void {
     const pivot = this.armUniforms.pivot.value
     for (const mesh of armMeshes) {
+      const geometry = mesh.geometry
+      const pos = geometry.getAttribute('position')
+      const count = pos ? pos.count : 0
+      if (!pos || !count) continue
+      const index = geometry.getIndex()
+      const triCount = index ? index.count : count
+      const parent = new Int32Array(count)
+      for (let i = 0; i < count; i++) parent[i] = i
+      const find = (x: number): number => {
+        while (parent[x] !== x) {
+          parent[x] = parent[parent[x]]
+          x = parent[x]
+        }
+        return x
+      }
+      const union = (a: number, b: number): void => {
+        const ra = find(a)
+        const rb = find(b)
+        if (ra !== rb) parent[rb] = ra
+      }
+      for (let i = 0; i + 2 < triCount; i += 3) {
+        const a = index ? index.getX(i) : i
+        const b = index ? index.getX(i + 1) : i + 1
+        const c = index ? index.getX(i + 2) : i + 2
+        union(a, b)
+        union(b, c)
+      }
+      const components = new Map<number, number[]>()
+      for (let i = 0; i < count; i++) {
+        const root = find(i)
+        const list = components.get(root)
+        if (list) list.push(i)
+        else components.set(root, [i])
+      }
+      const armAttribute = new Float32Array(count * 2)
+      let armVertices = 0
+      for (const verts of components.values()) {
+        let minX = Infinity
+        let maxX = -Infinity
+        let minY = Infinity
+        let maxY = -Infinity
+        let sumX = 0
+        for (const vi of verts) {
+          const x = pos.getX(vi)
+          const y = pos.getY(vi)
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+          sumX += x
+        }
+        const maxAbsX = Math.max(Math.abs(minX), Math.abs(maxX))
+        // Koseki Bijou layout: sleeves reach |x|≈0.95, arm tubes ≈1.50, hands/fingers ≈1.88 (all y≈3.36–3.65).
+        // Torso islands stay within |x| ≤ 0.51 at shoulder height, so the threshold cleanly separates them.
+        if (maxAbsX > 0.6 && minY > 3.2 && maxY < 3.9) {
+          const side = sumX / verts.length >= 0 ? 1 : -1
+          for (const vi of verts) {
+            armAttribute[vi * 2] = 1
+            armAttribute[vi * 2 + 1] = side
+            armVertices++
+          }
+        }
+      }
+      if (!armVertices) continue
+      geometry.setAttribute('aArm', new THREE.BufferAttribute(armAttribute, 2))
       const inject = (source: THREE.Material): THREE.Material => {
         const mat = source.clone()
         mat.onBeforeCompile = (shader) => {
@@ -406,12 +476,14 @@ export class ModelAvatar implements AvatarController {
             .replace(
               '#include <common>',
               `#include <common>
+attribute vec2 aArm;
 uniform float uArmAngleL;
 uniform float uArmAngleR;
 uniform vec3 uArmPivot;
 vec3 bijouArmDeform(vec3 p) {
-  float side = p.x >= 0.0 ? 1.0 : -1.0;
-  float w = smoothstep(0.42, 0.68, abs(p.x));
+  float w = aArm.x;
+  if (w <= 0.0001) return p;
+  float side = aArm.y;
   float angle = side > 0.0 ? uArmAngleR : uArmAngleL;
   float a = -side * angle;
   float c = cos(a);
@@ -423,12 +495,12 @@ vec3 bijouArmDeform(vec3 p) {
             )
             .replace('#include <begin_vertex>', 'vec3 transformed = bijouArmDeform(position);')
         }
-        mat.customProgramCacheKey = () => 'bijou-arm-deform-v1'
+        mat.customProgramCacheKey = () => 'bijou-arm-deform-v2'
         mat.needsUpdate = true
         return mat
       }
-      const source = mesh.material
-      mesh.material = Array.isArray(source) ? source.map((m) => inject(m)) : inject(source)
+      const sourceMat = mesh.material
+      mesh.material = Array.isArray(sourceMat) ? sourceMat.map((m) => inject(m)) : inject(sourceMat)
       mesh.userData.excludeFromRaycast = true
     }
 

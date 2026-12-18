@@ -1,6 +1,6 @@
 {
   "name": "bijou-companion",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Bijou Companion — живой 3D ИИ-компаньон поверх рабочего стола: голос, OpenCode, Twitch и OBS",
   "author": "LaciaMemeFrame",

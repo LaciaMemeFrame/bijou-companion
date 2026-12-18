@@ -1,4 +1,7 @@
 # Базовые голосовые зависимости (Python 3.11–3.13, Windows x64)
+# Piper — локальный быстрый TTS (рекомендуемый движок по умолчанию; голосовая модель скачивается при первом синтезе)
+piper-tts==1.9.2
+# Edge-TTS — онлайн-голоса (фолбэк; может быть медленным/нестабильным на некоторых сетях)
 edge-tts==7.4.2
 faster-whisper==1.2.1
 # PyAV 19 removed the `metadata_errors` kwarg used by faster-whisper 1.2.x; 18.x is the compatible line.

@@ -43,6 +43,9 @@ interface Pose {
   width: number
   eye: number
   gem: number
+  /** Arm angles in degrees: 0 = horizontal T-pose, 90 = hanging straight down. */
+  armL: number
+  armR: number
 }
 
 interface PivotRecord {
@@ -71,29 +74,36 @@ const BASE_POSE: Pose = {
   pitch: 0,
   yaw: 0,
   roll: 0,
-  bounce: 0.01,
-  bounceSpeed: 1.5,
-  sway: 0.024,
-  swaySpeed: 0.9,
+  bounce: 0.018,
+  bounceSpeed: 2.0,
+  sway: 0.04,
+  swaySpeed: 1.08,
   lift: 0,
   curve: 0.25,
   asym: 0,
   width: 0.95,
   eye: 1,
-  gem: 0
+  gem: 0,
+  armL: 62,
+  armR: 62
 }
 
 const EMOTION_POSES: Record<Emotion, Pose> = {
   neutral: { ...BASE_POSE },
-  joy: { pitch: -0.06, yaw: 0, roll: 0.1, bounce: 0.034, bounceSpeed: 3.3, sway: 0.04, swaySpeed: 1.8, lift: 0.01, curve: 0.95, asym: 0, width: 1.06, eye: 0.95, gem: 0.35 },
-  sarcasm: { pitch: 0.025, yaw: 0.1, roll: -0.11, bounce: 0.009, bounceSpeed: 1.0, sway: 0.03, swaySpeed: 0.8, lift: 0, curve: 0.52, asym: 0.8, width: 0.92, eye: 0.78, gem: 0 },
-  smirk: { pitch: 0, yaw: -0.08, roll: 0.12, bounce: 0.015, bounceSpeed: 1.6, sway: 0.032, swaySpeed: 1.05, lift: 0.006, curve: 0.68, asym: 0.72, width: 0.94, eye: 0.86, gem: 0.1 },
-  surprised: { pitch: -0.11, yaw: 0, roll: 0, bounce: 0.04, bounceSpeed: 3.6, sway: 0.016, swaySpeed: 1.25, lift: 0.04, curve: 0.05, asym: 0, width: 0.62, eye: 1.14, gem: 0.5 },
-  sleepy: { pitch: 0.13, yaw: 0, roll: -0.12, bounce: 0.006, bounceSpeed: 0.65, sway: 0.02, swaySpeed: 0.45, lift: -0.022, curve: 0.1, asym: 0.12, width: 0.76, eye: 0.58, gem: -0.1 }
+  joy: { pitch: -0.07, yaw: 0, roll: 0.11, bounce: 0.044, bounceSpeed: 3.6, sway: 0.052, swaySpeed: 2.0, lift: 0.012, curve: 0.95, asym: 0, width: 1.06, eye: 0.95, gem: 0.35, armL: 45, armR: 45 },
+  sarcasm: { pitch: 0.028, yaw: 0.11, roll: -0.12, bounce: 0.013, bounceSpeed: 1.3, sway: 0.04, swaySpeed: 0.9, lift: 0, curve: 0.52, asym: 0.8, width: 0.92, eye: 0.78, gem: 0, armL: 65, armR: 50 },
+  smirk: { pitch: 0, yaw: -0.09, roll: 0.13, bounce: 0.021, bounceSpeed: 2.1, sway: 0.043, swaySpeed: 1.25, lift: 0.008, curve: 0.68, asym: 0.72, width: 0.94, eye: 0.86, gem: 0.12, armL: 62, armR: 51 },
+  surprised: { pitch: -0.11, yaw: 0, roll: 0, bounce: 0.047, bounceSpeed: 4.0, sway: 0.018, swaySpeed: 1.5, lift: 0.045, curve: 0.05, asym: 0, width: 0.62, eye: 1.14, gem: 0.5, armL: 25, armR: 25 },
+  sleepy: { pitch: 0.13, yaw: 0, roll: -0.13, bounce: 0.009, bounceSpeed: 0.75, sway: 0.03, swaySpeed: 0.5, lift: -0.028, curve: 0.1, asym: 0.12, width: 0.76, eye: 0.58, gem: -0.1, armL: 72, armR: 72 }
 }
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
 const damp = (current: number, target: number, lambda: number, dt: number): number => current + (target - current) * (1 - Math.exp(-lambda * dt))
+const smoothstep = (edge0: number, edge1: number, x: number): number => {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+const DEG = Math.PI / 180
 
 function emptyMorphRig(): MorphRig {
   return { blink: [], mouthOpen: [], mouthSmile: [], mouthWide: [], mouthO: [], joyEyes: [], surprise: [], sleepy: [] }
@@ -136,6 +146,19 @@ export class ModelAvatar implements AvatarController {
   private blinkStart = -1
   private nextBlinkAt = 2.2
   private blinkWeight = 0
+
+  // Virtual arm rig for static T-pose models: vertex-shader deformation around the shoulders + invisible raycast proxies.
+  private readonly armUniforms = {
+    angleL: { value: 62 * DEG },
+    angleR: { value: 62 * DEG },
+    pivot: { value: new THREE.Vector3(0.56, 3.51, -0.01) }
+  }
+  private readonly armProxyPivots: { pivot: THREE.Group; side: number }[] = []
+  private armAngleL = 62 * DEG
+  private armAngleR = 62 * DEG
+  private nextWaveAt = 5.5 + Math.random() * 2.5
+  private waveStart = -1
+  private waveSide = 1
 
   private readonly tmpEuler = new THREE.Euler()
   private readonly tmpQuat = new THREE.Quaternion()
@@ -229,6 +252,8 @@ export class ModelAvatar implements AvatarController {
       const skipHeadRe = /headphone|headset/i
       let headCount = 0
       let bodyCount = 0
+      const armCandidates: THREE.Mesh[] = []
+      const armLineageRe = /(^|\s)(body|ao|hand_?gems|vong_?tay)(_|\d|\s|$)/
 
       const snapshot = [...meshes]
       for (const mesh of snapshot) {
@@ -261,6 +286,7 @@ export class ModelAvatar implements AvatarController {
         const isHead = headNameRe.test(lineage) && !skipHeadRe.test(lineage)
         if (!isHead) {
           this.attachPreserving(this.attachRoot, mesh)
+          if (isKosekiLike && armLineageRe.test(lineage)) armCandidates.push(mesh)
           bodyCount++
           continue
         }
@@ -276,6 +302,10 @@ export class ModelAvatar implements AvatarController {
       }
       if (object.parent === this.attachRoot) this.attachRoot.remove(object)
       this.root.updateMatrixWorld(true)
+      if (isKosekiLike && armCandidates.length) {
+        this.setupArmSkinning(armCandidates)
+        notes.push(`Виртуальные руки: ${armCandidates.length} меш. (Body/Ao/Hand_gems/Vong_tay), T-поза опущена в естественную стойку; шейдерная деформация + raycast-прокси.`)
+      }
       notes.push(`Процедурный виртуальный риг: голова (${headCount} меш.), тело (${bodyCount} меш.), волосы (${this.hairPivots.length}), крылья (${this.wingPivots.length}).`)
     } else if (this.clips.length) {
       this.mixer = new THREE.AnimationMixer(this.root)
@@ -343,6 +373,69 @@ export class ModelAvatar implements AvatarController {
     pivot.attach(mesh)
     this.root.updateMatrixWorld(true)
     return pivot
+  }
+
+  /**
+   * Lowers the arms of a static T-pose model without a skeleton.
+   * Body, sleeves and wrist accessories get a vertex-shader rotation around the shoulder pivot,
+   * blended smoothly by |x| in the model's rest coordinates. Invisible capsules follow the same
+   * angles so click-through raycasting matches the posed silhouette instead of the T-pose ghost.
+   */
+  private setupArmSkinning(armMeshes: THREE.Mesh[]): void {
+    const pivot = this.armUniforms.pivot.value
+    for (const mesh of armMeshes) {
+      const inject = (source: THREE.Material): THREE.Material => {
+        const mat = source.clone()
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms['uArmAngleL'] = this.armUniforms.angleL
+          shader.uniforms['uArmAngleR'] = this.armUniforms.angleR
+          shader.uniforms['uArmPivot'] = this.armUniforms.pivot
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+uniform float uArmAngleL;
+uniform float uArmAngleR;
+uniform vec3 uArmPivot;
+vec3 bijouArmDeform(vec3 p) {
+  float side = p.x >= 0.0 ? 1.0 : -1.0;
+  float w = smoothstep(0.42, 0.68, abs(p.x));
+  float angle = side > 0.0 ? uArmAngleR : uArmAngleL;
+  float a = -side * angle;
+  float c = cos(a);
+  float s = sin(a);
+  vec2 q = p.xy - vec2(side * uArmPivot.x, uArmPivot.y);
+  vec2 r = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+  return vec3(mix(p.x, r.x + side * uArmPivot.x, w), mix(p.y, r.y + uArmPivot.y, w), p.z);
+}`
+            )
+            .replace('#include <begin_vertex>', 'vec3 transformed = bijouArmDeform(position);')
+        }
+        mat.customProgramCacheKey = () => 'bijou-arm-deform-v1'
+        mat.needsUpdate = true
+        return mat
+      }
+      const source = mesh.material
+      mesh.material = Array.isArray(source) ? source.map((m) => inject(m)) : inject(source)
+      mesh.userData.excludeFromRaycast = true
+    }
+
+    for (const side of [-1, 1] as const) {
+      const armPivot = new THREE.Group()
+      armPivot.name = side > 0 ? 'virtualArmPivotR' : 'virtualArmPivotL'
+      armPivot.position.set(side * pivot.x, pivot.y, pivot.z)
+      armPivot.rotation.z = -side * this.armAngleL
+      const proxy = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.18, 1.15, 4, 8),
+        new THREE.MeshBasicMaterial({ visible: false })
+      )
+      proxy.position.x = side * 0.755
+      proxy.rotation.z = side > 0 ? -Math.PI / 2 : Math.PI / 2
+      proxy.userData.hitProxy = true
+      armPivot.add(proxy)
+      this.attachRoot.add(armPivot)
+      this.armProxyPivots.push({ pivot: armPivot, side })
+    }
   }
 
   setEmotion(emotion: Emotion): void {
@@ -421,48 +514,98 @@ export class ModelAvatar implements AvatarController {
     p.width = damp(p.width, t.width, 5, dt)
     p.eye = damp(p.eye, t.eye, 5, dt)
     p.gem = damp(p.gem, t.gem, 4, dt)
+    p.armL = damp(p.armL, t.armL, 5, dt)
+    p.armR = damp(p.armR, t.armR, 5, dt)
 
-    // ── Root: breathing, bounce, sway ──
+    // ── Root: breathing, bouncy step, hip sway & weight shift ──
     const breath = 0.5 + 0.5 * Math.sin(time * 1.55)
-    this.root.scale.set(1 + 0.0045 * breath * idle, 1 + 0.009 * breath * idle, 1 + 0.0045 * breath * idle)
-    const bounce = Math.abs(Math.sin(time * p.bounceSpeed * 0.9)) * p.bounce * idle
-    const talkBob = this.speaking ? 0.012 * level + 0.006 * level * Math.sin(time * 11.5) : 0
+    this.root.scale.set(1 + 0.004 * breath * idle, 1 + 0.01 * breath * idle, 1 + 0.004 * breath * idle)
+    const bounceWave = Math.abs(Math.sin(time * p.bounceSpeed * 0.9))
+    const bounce = (bounceWave + (this.emotion === 'joy' ? 0.32 * Math.abs(Math.sin(time * p.bounceSpeed * 1.8)) : 0)) * p.bounce * idle
+    const talkBob = this.speaking ? 0.013 * level + 0.006 * level * Math.sin(time * 11.5) : 0
     this.root.position.y = p.lift + bounce + talkBob
-    this.root.rotation.x = idle * 0.006 * Math.sin(time * 1.1 + 0.3)
-    this.root.rotation.y = idle * p.sway * 0.7 * Math.sin(time * p.swaySpeed * 0.62 + 1.1) + (this.speaking ? 0.015 * level * Math.sin(time * 5.2) : 0)
-    this.root.rotation.z = idle * p.sway * Math.sin(time * p.swaySpeed) + (this.speaking ? 0.008 * level * Math.sin(time * 8.3) : 0)
+    this.root.position.x =
+      idle * (0.028 + p.sway * 0.35) * Math.sin(time * (p.swaySpeed * 0.58 + 0.18)) +
+      (this.speaking ? 0.008 * level * Math.sin(time * 2.9) : 0)
+    this.root.rotation.x = idle * 0.008 * Math.sin(time * 1.05 + 0.3) + (this.speaking ? 0.006 * level * Math.sin(time * 5.4) : 0)
+    this.root.rotation.y = idle * p.sway * 0.75 * Math.sin(time * p.swaySpeed * 0.62 + 1.1) + (this.speaking ? 0.015 * level * Math.sin(time * 5.2) : 0)
+    this.root.rotation.z = idle * p.sway * 1.25 * Math.sin(time * p.swaySpeed) + (this.speaking ? 0.012 * level * Math.sin(time * 8.3) : 0)
 
     // ── Head pivot ──
     if (this.headPivot) {
       const pitch =
         p.pitch +
-        idle * (0.022 * Math.sin(time * 1.15 + 0.4) + 0.01 * Math.sin(time * 2.37)) +
-        (this.speaking ? level * (-0.04 + 0.022 * Math.sin(time * 10.5)) : 0)
+        idle * (0.028 * Math.sin(time * 1.15 + 0.4) + 0.012 * Math.sin(time * 2.37)) +
+        (this.speaking ? level * (-0.042 + 0.024 * Math.sin(time * 10.5)) : 0)
       const yaw =
         p.yaw +
-        idle * (0.055 * Math.sin(time * 0.55 + 0.9) + 0.022 * Math.sin(time * 1.37)) +
-        (this.speaking ? 0.03 * level * Math.sin(time * 6.8) : 0)
+        idle * (0.085 * Math.sin(time * 0.55 + 0.9) + 0.03 * Math.sin(time * 1.37)) +
+        (this.speaking ? 0.035 * level * Math.sin(time * 6.8) : 0)
       const roll =
         p.roll +
-        idle * 0.03 * Math.sin(time * 0.83 + 2.1) +
-        (this.speaking ? 0.04 * level * (this.tone - 0.5) * Math.sin(time * 7.4) : 0)
+        idle * 0.042 * Math.sin(time * 0.83 + 2.1) +
+        (this.speaking ? 0.045 * level * (this.tone - 0.5) * Math.sin(time * 7.4) : 0)
       this.tmpEuler.set(pitch, yaw, roll, 'YXZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       this.headPivot.position.copy(this.headBasePos)
       this.headPivot.position.y += idle * 0.008 * (breath - 0.5) * 0.4
+      this.headPivot.position.x = idle * 0.012 * Math.sin(time * (p.swaySpeed * 0.58 + 0.18) + 0.6)
       this.headPivot.quaternion.copy(this.tmpQuat)
+    }
+
+    // ── Arms: natural lowered pose, idle wave, speech gestures & emotion poses ──
+    if (this.armProxyPivots.length) {
+      let targetL = p.armL
+      let targetR = p.armR
+      if (idle) {
+        targetL += 2.4 * Math.sin(time * p.swaySpeed * 0.9 + 0.7)
+        targetR += 2.4 * Math.sin(time * p.swaySpeed * 0.9 + 0.7 + 2.1)
+        if (!this.speaking) {
+          if (this.waveStart < 0 && time >= this.nextWaveAt) {
+            this.waveStart = time
+            this.waveSide = Math.random() < 0.5 ? -1 : 1
+          }
+          if (this.waveStart >= 0) {
+            const wt = time - this.waveStart
+            if (wt > 2.8) {
+              this.waveStart = -1
+              this.nextWaveAt = time + 10 + Math.random() * 7
+            } else {
+              const env = smoothstep(0, 0.38, wt) * (1 - smoothstep(2.05, 2.7, wt))
+              const lift = 88 * env + 14 * Math.sin((wt - 0.3) * 9.2) * env
+              if (this.waveSide > 0) targetR -= lift
+              else targetL -= lift
+            }
+          }
+        } else if (this.waveStart >= 0) {
+          // Speech started mid-wave: abort the wave smoothly and reschedule it later.
+          this.waveStart = -1
+          this.nextWaveAt = time + 7 + Math.random() * 5
+        }
+      }
+      if (this.speaking) {
+        targetL -= level * (4 + 8 * Math.max(0, Math.sin(time * 2.75 + 0.3)))
+        targetR -= level * (4 + 8 * Math.max(0, Math.sin(time * 2.75 + 0.3 + Math.PI)))
+      }
+      this.armAngleL = damp(this.armAngleL, clamp(targetL, -35, 88) * DEG, 10, dt)
+      this.armAngleR = damp(this.armAngleR, clamp(targetR, -35, 88) * DEG, 10, dt)
+      this.armUniforms.angleL.value = this.armAngleL
+      this.armUniforms.angleR.value = this.armAngleR
+      for (const rec of this.armProxyPivots) {
+        rec.pivot.rotation.z = -rec.side * (rec.side > 0 ? this.armAngleR : this.armAngleL)
+      }
     }
 
     // ── Hair & wings secondary motion ──
     for (const rec of this.hairPivots) {
-      const x = idle * 0.024 * Math.sin(time * 1.45 + rec.phase) + (this.speaking ? 0.03 * level * Math.sin(time * 9 + rec.phase) : 0)
-      const z = idle * 0.035 * Math.sin(time * 1.08 + rec.phase * 1.3) + (this.speaking ? 0.02 * level * Math.sin(time * 7.2 + rec.phase) : 0)
+      const x = idle * 0.03 * Math.sin(time * 1.45 + rec.phase) + (this.speaking ? 0.035 * level * Math.sin(time * 9 + rec.phase) : 0)
+      const z = idle * 0.048 * Math.sin(time * 1.08 + rec.phase * 1.3) + (this.speaking ? 0.025 * level * Math.sin(time * 7.2 + rec.phase) : 0)
       this.tmpEuler.set(x, 0, z, 'XYZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       rec.pivot.quaternion.copy(rec.baseQuat).multiply(this.tmpQuat)
     }
     for (const rec of this.wingPivots) {
-      this.tmpEuler.set(0, idle * 0.2 * Math.sin(time * 2.5 + rec.phase), idle * 0.08 * Math.sin(time * 3.2 + rec.phase), 'XYZ')
+      this.tmpEuler.set(0, idle * 0.26 * Math.sin(time * 2.5 + rec.phase), idle * 0.1 * Math.sin(time * 3.2 + rec.phase), 'XYZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       rec.pivot.quaternion.copy(rec.baseQuat).multiply(this.tmpQuat)
     }

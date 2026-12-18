@@ -325,7 +325,18 @@ export class AvatarStage {
     this.raycaster.setFromCamera(this.pointer, this.camera)
     try {
       const hits = this.raycaster.intersectObject(this.avatarRoot, true)
-      return hits.some((hit) => hit.object.visible)
+      const local = new THREE.Vector3()
+      return hits.some((hit) => {
+        if (!hit.object.visible) return false
+        if ((hit.object.userData as { excludeFromRaycast?: boolean }).excludeFromRaycast) {
+          // These meshes are deformed in the vertex shader (arms lowered from T-pose), so CPU raycast still sees
+          // the horizontal arm ghost. Ignore the ghost band around shoulder height; arm proxy capsules cover it.
+          local.copy(hit.point)
+          this.avatarRoot.worldToLocal(local)
+          if (Math.abs(local.x) > 0.34 && local.y > 1.88 && local.y < 2.16) return false
+        }
+        return true
+      })
     } catch {
       return false
     }

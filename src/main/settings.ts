@@ -43,6 +43,8 @@ function normalizeSettings(s: Settings): Settings {
   s.avatar.scale = clampNumber(s.avatar.scale, def.avatar.scale, 0.35, 3)
   s.avatar.chromaColor = /^#[0-9a-fA-F]{6}$/.test(s.avatar.chromaColor) ? s.avatar.chromaColor.toLowerCase() : '#00ff00'
   s.avatar.modelPath = String(s.avatar.modelPath || '')
+  s.voice.piperVoice = String(s.voice.piperVoice || 'irina')
+  s.voice.micDeviceId = String(s.voice.micDeviceId || 'auto')
   s.voice.edgeRate = String(s.voice.edgeRate || '+0%')
   s.voice.edgePitch = String(s.voice.edgePitch || '+0Hz')
   s.voice.edgeVolume = String(s.voice.edgeVolume || '+0%')
@@ -108,7 +110,14 @@ export class SettingsStore {
           sec[key] = this.decryptSecret(sec[key] as string)
         }
       }
-      return normalizeSettings(deepMerge(defaults, raw))
+      const merged = deepMerge(defaults, raw)
+      const rawVoice = isPlainObject(raw.voice) ? raw.voice : null
+      // v0.1 defaulted to Edge-TTS, which proved slow/unstable on some networks. Existing profiles that never
+      // knew about piperVoice are migrated once to the local Piper engine (the chosen voice is still available in UI).
+      if (rawVoice && rawVoice.piperVoice === undefined && merged.voice.ttsEngine === 'edge') {
+        merged.voice.ttsEngine = 'piper'
+      }
+      return normalizeSettings(merged)
     } catch {
       return defaults
     }

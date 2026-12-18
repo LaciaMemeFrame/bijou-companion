@@ -9,6 +9,7 @@ interface ChatTabProps {
   transcribing: boolean
   elapsedMs: number
   micLevel: number
+  micDeviceLabel: string
   onToggleMic: () => void
   onSend: (text: string) => void
   onStopSpeech: () => void
@@ -168,7 +169,10 @@ export function ChatTab(props: ChatTabProps): JSX.Element {
           <span className="rec-level">
             <span className="rec-level-fill" style={{ width: `${Math.round(Math.min(1, props.micLevel) * 100)}%` }} />
           </span>
-          <span className="rec-hint">Нажмите микрофон или Ctrl+Alt+Space, чтобы остановить</span>
+          <span className="rec-device" title="Активное устройство ввода">
+            🎙 {props.micDeviceLabel || 'микрофон'}
+          </span>
+          <span className="rec-hint">Говорите, затем нажмите микрофон или Ctrl+Alt+Space</span>
           <Button variant="primary" small onClick={props.onToggleMic}>
             Распознать
           </Button>

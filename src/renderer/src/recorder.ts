@@ -2,10 +2,15 @@ export interface RecorderResult {
   wav: Uint8Array
   sampleRate: number
   durationMs: number
+  /** Peak absolute sample value (0..1) — used to detect digital silence from virtual cables. */
+  peak: number
+  rms: number
 }
 
 const TARGET_RATE = 16000
 const MAX_SECONDS = 30
+/** Virtual/loopback inputs that usually carry silence or stream audio instead of a live voice. */
+const VIRTUAL_MIC_RE = /cable|vb-audio|voicemeeter|steam streaming|virtual|nvidia broadcast|wave link|obs virtual|soundflower|loopback|dante via/i
 
 export function formatMicError(error: unknown): string {
   const e = error as { name?: string; message?: string }
@@ -80,6 +85,9 @@ export class WavRecorder {
   private limitFired = false
   private startedAt = 0
   level = 0
+  /** Human-readable label of the input actually opened (shown in the recording bar). */
+  deviceLabel = ''
+  usedDeviceId = ''
 
   constructor(private readonly onLimit?: () => void) {}
 
@@ -87,13 +95,62 @@ export class WavRecorder {
     return this.active
   }
 
-  async start(): Promise<void> {
+  private async requestStream(deviceId: string | null): Promise<MediaStream> {
+    const base: MediaTrackConstraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    const audio: MediaTrackConstraints = deviceId ? { ...base, deviceId: { exact: deviceId } } : base
+    return navigator.mediaDevices.getUserMedia({ audio })
+  }
+
+  /**
+   * Opens the selected microphone, or in 'auto' mode avoids virtual cables when Windows' default input
+   * is something like "CABLE Output (VB-Audio Virtual Cable)" / "Steam Streaming Microphone" (pure silence).
+   */
+  private async pickStream(deviceId: string): Promise<MediaStream> {
+    const requested = (deviceId || 'auto').trim()
+    if (requested && requested !== 'auto') {
+      try {
+        return await this.requestStream(requested)
+      } catch (error) {
+        const name = (error as { name?: string })?.name
+        if (name === 'NotAllowedError' || name === 'SecurityError') throw error
+        console.warn('[recorder] requested microphone is unavailable, falling back to auto:', error)
+      }
+    }
+    const first = await this.requestStream(null)
+    const firstLabel = first.getAudioTracks()[0]?.label || ''
+    if (!firstLabel || !VIRTUAL_MIC_RE.test(firstLabel)) return first
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const candidates = devices.filter(
+        (d) =>
+          d.kind === 'audioinput' &&
+          d.deviceId &&
+          d.deviceId !== 'default' &&
+          d.deviceId !== 'communications' &&
+          d.label &&
+          !VIRTUAL_MIC_RE.test(d.label)
+      )
+      const preferred = candidates.find((d) => /microphone|микрофон|headset|гарнитур|usb/i.test(d.label)) ?? candidates[0]
+      if (preferred) {
+        const better = await this.requestStream(preferred.deviceId)
+        first.getTracks().forEach((t) => t.stop())
+        console.info(`[recorder] default input "${firstLabel}" looks virtual; using "${preferred.label}" instead`)
+        return better
+      }
+    } catch (error) {
+      console.warn('[recorder] automatic microphone switch failed, keeping system default:', error)
+    }
+    return first
+  }
+
+  async start(deviceId = 'auto'): Promise<void> {
     if (this.active) return
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Захват микрофона недоступен в этом окне')
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    })
+    const stream = await this.pickStream(deviceId)
     try {
+      const track = stream.getAudioTracks()[0]
+      this.deviceLabel = track?.label || 'Микрофон'
+      this.usedDeviceId = track?.getSettings?.().deviceId || ''
       const ctx = new AudioContext()
       this.inputRate = ctx.sampleRate
       const source = ctx.createMediaStreamSource(stream)
@@ -160,10 +217,19 @@ export class WavRecorder {
       merged.set(chunk, offset)
       offset += chunk.length
     }
+    let peak = 0
+    let sumSq = 0
+    for (let i = 0; i < merged.length; i++) {
+      const v = merged[i]
+      const a = Math.abs(v)
+      if (a > peak) peak = a
+      sumSq += v * v
+    }
+    const rms = merged.length ? Math.sqrt(sumSq / merged.length) : 0
     this.chunks = []
     this.level = 0
     const wav = encodeWavPcm16(downsample(merged, rate, TARGET_RATE), TARGET_RATE)
-    return { wav, sampleRate: TARGET_RATE, durationMs }
+    return { wav, sampleRate: TARGET_RATE, durationMs, peak, rms }
   }
 
   cancel(): void {

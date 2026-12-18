@@ -12,6 +12,13 @@ export const EDGE_VOICES: EdgeVoiceOption[] = [
   { id: 'ru-RU-DmitryNeural', label: 'Дмитрий — уверенный', gender: 'male' }
 ]
 
+export const PIPER_VOICES = [
+  { id: 'irina', label: 'Ирина — женский, мягкий (рекомендуется)' },
+  { id: 'denis', label: 'Денис — мужской' },
+  { id: 'dmitri', label: 'Дмитрий — мужской, низкий' },
+  { id: 'ruslan', label: 'Руслан — мужской' }
+]
+
 export const SILERO_SPEAKERS = [
   { id: 'baya', label: 'Baya (женский)' },
   { id: 'kseniya', label: 'Kseniya (женский)' },
@@ -93,7 +100,9 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   voice: {
     ttsEnabled: true,
-    ttsEngine: 'edge',
+    ttsEngine: 'piper',
+    piperVoice: 'irina',
+    micDeviceId: 'auto',
     edgeVoice: 'ru-RU-SvetlanaNeural',
     edgeRate: '+0%',
     edgePitch: '+0Hz',

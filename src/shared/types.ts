@@ -20,7 +20,7 @@ export const EMOTION_EMOJI: Record<Emotion, string> = {
   sleepy: '😴'
 }
 
-export type TtsEngine = 'edge' | 'silero'
+export type TtsEngine = 'piper' | 'edge' | 'silero'
 export type SttEngine = 'local' | 'openai'
 export type BrainProvider = 'demo' | 'openai' | 'ollama' | 'openrouter' | 'opencode'
 export type PcEngine = 'builtin' | 'opencode'
@@ -43,6 +43,10 @@ export interface AvatarSettings {
 export interface VoiceSettings {
   ttsEnabled: boolean
   ttsEngine: TtsEngine
+  /** Local Piper voice id: irina | denis | dmitri | ruslan. */
+  piperVoice: string
+  /** Microphone deviceId or 'auto' (skips silent virtual cables when possible). */
+  micDeviceId: string
   edgeVoice: string
   edgeRate: string
   edgePitch: string
@@ -217,6 +221,7 @@ export interface VoiceStatus {
   sidecarState: 'stopped' | 'starting' | 'ready' | 'error'
   pythonPath: string | null
   engines: {
+    piper?: boolean
     edge?: boolean
     silero?: boolean
     fasterWhisper?: boolean

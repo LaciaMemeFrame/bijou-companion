@@ -6,7 +6,7 @@ Long-lived JSON-lines worker on stdin/stdout. Every protocol line starts with
 
 Commands:
   {"id": 1, "cmd": "ping"}
-  {"id": 2, "cmd": "tts", "engine": "edge"|"silero", "text": "...", "out": "C:/.../x.mp3", ...}
+  {"id": 2, "cmd": "tts", "engine": "piper"|"edge"|"silero", "text": "...", "out": "C:/.../x.wav", ...}
   {"id": 3, "cmd": "stt", "path": "C:/.../in.wav", "model": "small", "device": "auto", "computeType": "int8", "language": "ru"}
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import traceback
+import urllib.request
 import wave
 
 PROTO = "@@JSON@@"
@@ -33,6 +34,9 @@ except Exception:
 _whisper_cache = {}
 _silero_model = None
 _silero_class = None
+_piper_cache = {}
+PIPER_VOICES = ("irina", "denis", "dmitri", "ruslan")
+PIPER_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/{voice}/medium/ru_RU-{voice}-medium"
 
 
 def log(*args):
@@ -60,6 +64,7 @@ def cmd_ping(_req):
         "python": sys.version.split()[0],
         "pid": os.getpid(),
         "engines": {
+            "piper": has_module("piper_tts") or has_module("piper"),
             "edge": has_module("edge_tts"),
             "silero": has_module("torch"),
             "fasterWhisper": has_module("faster_whisper"),
@@ -74,6 +79,33 @@ async def _edge_save(text, voice, rate, pitch, volume, out):
     await communicate.save(out)
 
 
+async def _edge_save_with_retry(text, voice, rate, pitch, volume, out):
+    """Edge-TTS can be slow (10-20 s) or drop the connection on some networks.
+
+    Retry once with an alternate Russian voice and always remove empty partial files.
+    """
+    fallbacks = [v for v in ("ru-RU-DariyaNeural", "ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural") if v != voice]
+    attempts = [voice, fallbacks[0] if fallbacks else voice]
+    last_error = None
+    for attempt, use_voice in enumerate(attempts, 1):
+        try:
+            await asyncio.wait_for(_edge_save(text, use_voice, rate, pitch, volume, out), timeout=28)
+            if os.path.exists(out) and os.path.getsize(out) > 0:
+                return use_voice
+            raise RuntimeError("edge-tts вернул пустой аудиофайл")
+        except Exception as exc:
+            last_error = exc
+            log(f"edge-tts attempt {attempt}/{len(attempts)} failed (voice={use_voice}): {type(exc).__name__}: {exc}")
+            try:
+                if os.path.exists(out) and os.path.getsize(out) == 0:
+                    os.remove(out)
+            except OSError:
+                pass
+            if attempt < len(attempts):
+                await asyncio.sleep(0.8)
+    raise RuntimeError(f"Edge-TTS недоступен после {len(attempts)} попыток: {type(last_error).__name__}: {last_error}")
+
+
 def synth_edge(req, text, out):
     if not has_module("edge_tts"):
         raise RuntimeError("edge-tts не установлен в Python-окружении. Выполните: pip install -r voice/requirements.txt")
@@ -82,9 +114,73 @@ def synth_edge(req, text, out):
     pitch = req.get("pitch") or "+0Hz"
     volume = req.get("volume") or "+0%"
     started = time.time()
-    asyncio.run(_edge_save(text, voice, rate, pitch, volume, out))
-    log(f"edge-tts ok: voice={voice} bytes={os.path.getsize(out)} in {time.time() - started:.2f}s")
+    used_voice = asyncio.run(_edge_save_with_retry(text, voice, rate, pitch, volume, out))
+    log(f"edge-tts ok: voice={used_voice} bytes={os.path.getsize(out)} in {time.time() - started:.2f}s")
     return "audio/mpeg"
+
+
+def _ensure_piper_model(voice: str, model_dir: str | None):
+    voice = voice.lower().strip()
+    if voice not in PIPER_VOICES:
+        voice = "irina"
+    folder = model_dir or os.path.join(os.path.expanduser("~"), ".cache", "bijou-piper")
+    os.makedirs(folder, exist_ok=True)
+    base_name = f"ru_RU-{voice}-medium"
+    model_path = os.path.join(folder, base_name + ".onnx")
+    config_path = model_path + ".json"
+    base_url = PIPER_BASE_URL.format(voice=voice)
+    started = time.time()
+    for url, dest in ((base_url + ".onnx", model_path), (base_url + ".onnx.json", config_path)):
+        if os.path.exists(dest) and os.path.getsize(dest) > 100:
+            continue
+        log(f"downloading Piper voice {voice}: {url}")
+        part = dest + ".part"
+        req = urllib.request.Request(url, headers={"User-Agent": "bijou-companion/0.1"})
+        with urllib.request.urlopen(req, timeout=180) as resp, open(part, "wb") as f:
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                f.write(chunk)
+        os.replace(part, dest)
+        log(f"downloaded {os.path.basename(dest)} ({os.path.getsize(dest) / 1048576:.1f} MB) in {time.time() - started:.1f}s")
+    return voice, model_path, config_path
+
+
+def get_piper(voice: str, model_dir: str | None):
+    voice = voice.lower().strip()
+    if voice not in PIPER_VOICES:
+        voice = "irina"
+    key = (voice, os.path.abspath(model_dir) if model_dir else None)
+    if key not in _piper_cache:
+        try:
+            from piper_tts import PiperVoice, SynthesisConfig  # piper-tts >= 1.9
+        except Exception:
+            from piper import PiperVoice, SynthesisConfig  # older package layout
+        resolved, model_path, config_path = _ensure_piper_model(voice, model_dir)
+        started = time.time()
+        model = PiperVoice.load(model_path, config_path=config_path)
+        log(f"Piper voice '{resolved}' loaded in {time.time() - started:.2f}s")
+        _piper_cache[key] = (model, SynthesisConfig)
+    return _piper_cache[key]
+
+
+def synth_piper(req, text, out):
+    if not (has_module("piper_tts") or has_module("piper")):
+        raise RuntimeError("piper-tts не установлен. Выполните: pip install -r voice/requirements.txt")
+    model, synthesis_config = get_piper(req.get("voice") or "irina", req.get("modelDir") or None)
+    rate_text = str(req.get("rate") or "+0%").replace("%", "").replace("+", "").strip()
+    try:
+        percent = max(-40.0, min(40.0, float(rate_text)))
+    except ValueError:
+        percent = 0.0
+    length_scale = 1.0 / (1.0 + percent / 100.0)
+    started = time.time()
+    config = synthesis_config(length_scale=length_scale, noise_scale=0.667, noise_w_scale=0.8, normalize_audio=True)
+    with wave.open(out, "wb") as wav_file:
+        model.synthesize_wav(text, wav_file, syn_config=config)
+    log(f"piper tts ok: voice={req.get('voice') or 'irina'} bytes={os.path.getsize(out)} in {time.time() - started:.2f}s")
+    return "audio/wav"
 
 
 def get_silero():
@@ -140,12 +236,25 @@ def cmd_tts(req):
     if not out:
         raise ValueError("Не указан путь для аудиофайла")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    engine = (req.get("engine") or "edge").lower()
-    if engine == "silero":
-        mime = synth_silero(req, text, out)
-    else:
-        engine = "edge"
-        mime = synth_edge(req, text, out)
+    engine = (req.get("engine") or "piper").lower()
+    try:
+        if engine == "piper":
+            mime = synth_piper(req, text, out)
+        elif engine == "silero":
+            mime = synth_silero(req, text, out)
+        else:
+            engine = "edge"
+            mime = synth_edge(req, text, out)
+        if not os.path.exists(out) or os.path.getsize(out) == 0:
+            raise RuntimeError(f"{engine} вернул пустой аудиофайл")
+    except Exception:
+        # Never leave 0-byte or half-written files behind on failure.
+        try:
+            if os.path.exists(out):
+                os.remove(out)
+        except OSError:
+            pass
+        raise
     return {"ok": True, "path": out, "mime": mime, "engine": engine, "bytes": os.path.getsize(out)}
 
 

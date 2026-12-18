@@ -28,7 +28,7 @@
 | UI | **React 19 + TypeScript 7 + Vite 8 (electron-vite 6)** | Быстрый рендер панели и оверлея, строгая типизация IPC. |
 | 3D | **Three.js r187** (`GLTFLoader`, `FBXLoader`, `MeshoptDecoder`) | GLB/GLTF/FBX, морф-таргеты, скелетные анимации, raycast для click-through. |
 | Аватар | собственный **процедурный виртуальный риг** | У целевой модели нет скелета и blendshapes; риг строится по именам/иерархии мешей. |
-| Голос | **Python-sidecar**: `edge-tts` (онлайн), `faster-whisper` (локально), опционально Silero TTS (PyTorch) | Не блокирует UI, модели Whisper грузятся один раз, легко добавить другие движки. |
+| Голос | **Python-sidecar**: `piper-tts` (локально, по умолчанию), `edge-tts` (онлайн-фолбэк с повторами), `faster-whisper` (локально), опционально Silero TTS (PyTorch) | Не блокирует UI, модели грузятся один раз; Piper даёт офлайн-синтез за ~0,4 с вместо нестабильных 10–20 с Edge-TTS. |
 | Мозг | OpenAI-совместимый HTTP API, Ollama, OpenRouter, OpenCode CLI, демо-режим | Один формат `/chat/completions` + SSE для большинства провайдеров. |
 | Управление ПК | встроенные инструменты (Node/Electron) + `opencode_task` | Опасные действия проходят через собственное модальное подтверждение. |
 | Twitch | анонимный IRC WebSocket (`justinfan…`, `ws`) | Не требует OAuth-приложения и токенов; чат только читается, голосовые ответы идут через TTS. |
@@ -38,6 +38,7 @@
 ## Лицензии ключевых зависимостей
 
 - Electron (MIT), React (MIT), Three.js (MIT), Vite (MIT), ws (MIT), electron-builder (MIT).
+- `piper-tts` 1.9.2 (MIT; голосовые модели Piper — по лицензиям соответствующих голосов на HuggingFace `rhasspy/piper-voices`).
 - `faster-whisper` (MIT), `ctranslate2` (MIT), `av` 18.x (BSD-3-Clause), `onnxruntime` (MIT).
 - `edge-tts` 7.4.2 — `LGPL-3.0-only AND MIT` (см. метаданные пакета). Он запускается как отдельный процесс sidecar; при распространении сборок учитывайте условия LGPL.
 - Silero TTS (`torch.hub`, `snakers4/silero-models`) — лицензия моделей Silero (некоммерческая CC BY-NC-SA); подключается опционально и скачивается отдельно.

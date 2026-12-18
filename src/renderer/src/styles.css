@@ -1260,6 +1260,18 @@ kbd {
   font-size: 11.5px;
   flex: 1 1 160px;
 }
+.rec-device {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(160, 175, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cdd5f5;
+  font-size: 11.5px;
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .chat-input-row {
   flex: 0 0 auto;
   display: flex;

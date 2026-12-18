@@ -99,10 +99,10 @@ export function App(): JSX.Element {
   const [projectRoot, setProjectRoot] = useState('')
   const [version, setVersion] = useState('0.1.0')
 
-  const pushToast = useCallback((kind: ToastPayload['kind'], text: string): void => {
+  const pushToast = useCallback((kind: ToastPayload['kind'], text: string, durationMs = 5400): void => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     setToasts((prev) => [...prev.slice(-4), { id, kind, text, ts: Date.now() }])
-    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 5400)
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), durationMs)
   }, [])
 
   const sendChat = useCallback((text: string): void => {
@@ -113,7 +113,8 @@ export function App(): JSX.Element {
 
   const recorder = useVoiceRecorder({
     onTranscribed: (text) => sendChat(text),
-    onError: (message) => pushToast('warn', message)
+    onError: (message) => pushToast('warn', message, 7500),
+    getMicDeviceId: () => settings?.voice.micDeviceId || 'auto'
   })
   const recorderToggleRef = useRef(recorder.toggle)
   recorderToggleRef.current = recorder.toggle
@@ -465,6 +466,7 @@ export function App(): JSX.Element {
               transcribing={recorder.transcribing}
               elapsedMs={recorder.elapsedMs}
               micLevel={recorder.level}
+              micDeviceLabel={recorder.deviceLabel}
               onToggleMic={recorder.toggle}
               onSend={sendChat}
               onStopSpeech={() => void window.bijou.stopSpeech()}

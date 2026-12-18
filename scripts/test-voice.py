@@ -41,9 +41,18 @@ def main():
 
     out_dir = os.path.join(ROOT, "tmp")
     os.makedirs(out_dir, exist_ok=True)
-    out_mp3 = os.path.join(out_dir, "voice-test-edge.mp3")
+    text = "Привет! Я Биджу, твоя сонная гемм-фейка. Ну что, покорим этот рабочий стол?"
+    use_edge = "--edge" in sys.argv
     t0 = time.time()
-    tts = request({"id": 2, "cmd": "tts", "engine": "edge", "text": "Привет! Я Биджу, твоя сонная гемм-фейка. Ну что, покорим этот рабочий стол?", "out": out_mp3, "voice": "ru-RU-SvetlanaNeural", "rate": "+0%", "pitch": "+0Hz", "volume": "+0%"}, timeout=90)
+    if use_edge:
+        out_audio = os.path.join(out_dir, "voice-test-edge.mp3")
+        tts = request({"id": 2, "cmd": "tts", "engine": "edge", "text": text, "out": out_audio, "voice": "ru-RU-SvetlanaNeural", "rate": "+0%", "pitch": "+0Hz", "volume": "+0%"}, timeout=90)
+    else:
+        out_audio = os.path.join(out_dir, "voice-test-piper.wav")
+        model_dir = os.path.join(os.environ.get("APPDATA", ""), "bijou-companion", "models", "piper")
+        if "--model-dir" in sys.argv:
+            model_dir = sys.argv[sys.argv.index("--model-dir") + 1]
+        tts = request({"id": 2, "cmd": "tts", "engine": "piper", "text": text, "out": out_audio, "voice": "irina", "rate": "+0%", "modelDir": model_dir}, timeout=300)
     print(f"tts ({time.time() - t0:.2f}s):", json.dumps(tts, ensure_ascii=False))
 
     if "--stt" in sys.argv and tts.get("ok"):

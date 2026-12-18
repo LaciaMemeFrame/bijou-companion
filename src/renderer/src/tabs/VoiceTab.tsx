@@ -1,7 +1,13 @@
-import { useState, type JSX } from 'react'
-import { EDGE_VOICES, SILERO_SPEAKERS, WHISPER_MODELS } from '@shared/defaults'
+import { useEffect, useState, type JSX } from 'react'
+import { EDGE_VOICES, PIPER_VOICES, SILERO_SPEAKERS, WHISPER_MODELS } from '@shared/defaults'
 import type { DeepPartial, Settings, VoiceStatus } from '@shared/types'
 import { Badge, Button, Card, Field, Toggle } from '../components/ui'
+import { formatMicError } from '../recorder'
+
+interface MicDevice {
+  deviceId: string
+  label: string
+}
 
 interface VoiceTabProps {
   settings: Settings
@@ -18,6 +24,30 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
   const [testing, setTesting] = useState(false)
   const [testMessage, setTestMessage] = useState<string | null>(null)
   const [pinging, setPinging] = useState(false)
+  const [micDevices, setMicDevices] = useState<MicDevice[]>([])
+  const [micScanMessage, setMicScanMessage] = useState('')
+
+  const refreshMicrophones = async (requestPermission: boolean): Promise<void> => {
+    try {
+      if (requestPermission) {
+        // A short permission probe is required by Chromium to reveal device labels in enumerateDevices().
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        stream.getTracks().forEach((t) => t.stop())
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const inputs = devices
+        .filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+        .map((d) => ({ deviceId: d.deviceId, label: d.label || 'Микрофон (нажмите «Найти микрофоны», чтобы увидеть название)' }))
+      setMicDevices(inputs)
+      setMicScanMessage(inputs.length ? `Найдено микрофонов: ${inputs.length}` : 'Микрофоны не найдены')
+    } catch (error) {
+      setMicScanMessage(formatMicError(error))
+    }
+  }
+
+  useEffect(() => {
+    void refreshMicrophones(false)
+  }, [])
 
   const testVoice = async (): Promise<void> => {
     if (!testText.trim()) return
@@ -64,7 +94,7 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
     <div className="tab-grid">
       <Card
         title="Голосовой движок"
-        subtitle="Python-sidecar: Edge-TTS (онлайн, живо) и Silero TTS (локально, опционально); распознавание — faster-whisper"
+        subtitle="Python-sidecar: Piper (локально, быстро, по умолчанию), Edge-TTS (онлайн), Silero (опционально); распознавание — faster-whisper"
         tone={status?.sidecarState === 'error' ? 'warn' : 'default'}
         actions={
           <Button variant="secondary" small disabled={pinging} onClick={() => void ping()}>
@@ -76,6 +106,7 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
           <Badge tone={status?.sidecarState === 'ready' ? 'ok' : status?.sidecarState === 'error' ? 'error' : 'warn'}>
             Sidecar: {stateLabel}
           </Badge>
+          <Badge tone={status?.engines.piper ? 'ok' : 'muted'}>piper {status?.engines.piper ? '✓' : '—'}</Badge>
           <Badge tone={status?.engines.edge ? 'ok' : 'muted'}>edge-tts {status?.engines.edge ? '✓' : '—'}</Badge>
           <Badge tone={status?.engines.silero ? 'ok' : 'muted'}>silero/pytorch {status?.engines.silero ? '✓' : '—'}</Badge>
           <Badge tone={status?.engines.fasterWhisper ? 'ok' : 'muted'}>faster-whisper {status?.engines.fasterWhisper ? '✓' : '—'}</Badge>
@@ -84,9 +115,10 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
         <div className="mono-line">Python: {status?.pythonPath || '—'}</div>
         {status?.error && <div className="error-box">{status.error}</div>}
         <p className="muted-text">
-          Sidecar запускается автоматически при первом синтезе или проверке. Для установки зависимостей: <code>python -m venv .venv</code>, затем{' '}
-          <code>.venv\Scripts\pip install -r voice/requirements.txt</code>. Для Silero: <code>pip install -r voice/requirements-silero.txt</code> (тянет PyTorch и модель
-          при первом синтезе; при ошибке автоматически используется Edge-TTS).
+          Sidecar запускается автоматически при первом синтезе или проверке. Зависимости: <code>python -m venv .venv</code>, затем{' '}
+          <code>.venv\Scripts\pip install -r voice/requirements.txt</code> (Piper + Edge-TTS + faster-whisper). Голос Piper (~60 МБ) скачивается один раз при первом
+          синтезе в <code>%APPDATA%\bijou-companion\models\piper</code> и дальше работает полностью офлайн: синтез занимает доли секунды вместо 10–20 секунд у
+          Edge-TTS. Если Piper недоступен, автоматически используется Edge-TTS (с повторами), и наоборот. Для Silero: <code>pip install -r voice/requirements-silero.txt</code>.
         </p>
       </Card>
 
@@ -98,13 +130,25 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
           onChange={(on) => props.onPatch({ voice: { ttsEnabled: on } })}
         />
         <div className="form-grid two">
-          <Field label="Движок TTS">
-            <select className="select" value={v.ttsEngine} onChange={(e) => props.onPatch({ voice: { ttsEngine: e.target.value as 'edge' | 'silero' } })}>
-              <option value="edge">Edge-TTS — живо, быстро, нужен интернет</option>
+          <Field label="Движок TTS" hint="Piper — локальный и быстрый (рекомендуется). Edge-TTS — онлайн, может тормозить и обрываться; при сбое автоматически включается Piper.">
+            <select className="select" value={v.ttsEngine} onChange={(e) => props.onPatch({ voice: { ttsEngine: e.target.value as 'piper' | 'edge' | 'silero' } })}>
+              <option value="piper">Piper — локально, быстро, офлайн (рекомендуется)</option>
+              <option value="edge">Edge-TTS — онлайн, живо, зависит от сети</option>
               <option value="silero">Silero TTS — локально (нужен PyTorch)</option>
             </select>
           </Field>
-          {v.ttsEngine === 'edge' ? (
+          {v.ttsEngine === 'piper' ? (
+            <Field label="Голос Piper" hint="Модель ~60 МБ скачается один раз при первом синтезе.">
+              <select className="select" value={v.piperVoice} onChange={(e) => props.onPatch({ voice: { piperVoice: e.target.value } })}>
+                {PIPER_VOICES.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.label}
+                  </option>
+                ))}
+                {!PIPER_VOICES.some((voice) => voice.id === v.piperVoice) && <option value={v.piperVoice}>{v.piperVoice}</option>}
+              </select>
+            </Field>
+          ) : v.ttsEngine === 'edge' ? (
             <Field label="Голос Edge-TTS">
               <select className="select" value={v.edgeVoice} onChange={(e) => props.onPatch({ voice: { edgeVoice: e.target.value } })}>
                 {EDGE_VOICES.map((voice) => (
@@ -126,7 +170,20 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
             </Field>
           )}
         </div>
-        {v.ttsEngine === 'edge' ? (
+        {v.ttsEngine === 'piper' && (
+          <div className="form-grid two">
+            <Field label="Темп (rate)" hint="Piper использует темп для длины фразы; эмоции дополнительно меняют скорость и интонацию.">
+              <input className="input" value={v.edgeRate} onChange={(e) => props.onPatch({ voice: { edgeRate: e.target.value } })} placeholder="+0%" />
+            </Field>
+            <div className="inline-hint">
+              <span>
+                Piper работает без интернета после первой загрузки голоса. Если он недоступен, приложение автоматически переключится на Edge-TTS; если выбран
+                Edge-TTS и сеть подведёт — на Piper.
+              </span>
+            </div>
+          </div>
+        )}
+        {v.ttsEngine === 'edge' && (
           <div className="form-grid three">
             <Field label="Темп (rate)" hint="Например, +0% или -10%">
               <input className="input" value={v.edgeRate} onChange={(e) => props.onPatch({ voice: { edgeRate: e.target.value } })} placeholder="+0%" />
@@ -138,7 +195,8 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
               <input className="input" value={v.edgeVolume} onChange={(e) => props.onPatch({ voice: { edgeVolume: e.target.value } })} placeholder="+0%" />
             </Field>
           </div>
-        ) : (
+        )}
+        {v.ttsEngine === 'silero' && (
           <div className="form-grid two">
             <Field label="Частота дискретизации Silero">
               <select
@@ -166,6 +224,30 @@ export function VoiceTab(props: VoiceTabProps): JSX.Element {
       </Card>
 
       <Card title="Распознавание речи (STT)" subtitle="Локальный faster-whisper или OpenAI-совместимый /audio/transcriptions">
+        <div className="form-grid">
+          <Field
+            label="Микрофон для голосового ввода"
+            hint="«Авто» берёт системный микрофон, но если это виртуальный кабель (VB-Audio Cable, Steam Streaming Microphone) — автоматически выбирает реальный физический микрофон. Если голос не распознаётся, нажмите «Найти микрофоны» и выберите свой микрофон вручную."
+          >
+            <div className="input-with-button">
+              <select className="select" value={v.micDeviceId || 'auto'} onChange={(e) => props.onPatch({ voice: { micDeviceId: e.target.value } })}>
+                <option value="auto">Авто (реальный микрофон, виртуальные кабели пропускаются)</option>
+                {micDevices.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+                {v.micDeviceId && v.micDeviceId !== 'auto' && !micDevices.some((d) => d.deviceId === v.micDeviceId) && (
+                  <option value={v.micDeviceId}>Сохранённый микрофон (сейчас не найден — используется авто)</option>
+                )}
+              </select>
+              <Button variant="secondary" small onClick={() => void refreshMicrophones(true)}>
+                🎤 Найти микрофоны
+              </Button>
+            </div>
+          </Field>
+          {micScanMessage && <span className="inline-status">{micScanMessage}</span>}
+        </div>
         <div className="form-grid two">
           <Field label="Движок STT">
             <select className="select" value={v.sttEngine} onChange={(e) => props.onPatch({ voice: { sttEngine: e.target.value as 'local' | 'openai' } })}>

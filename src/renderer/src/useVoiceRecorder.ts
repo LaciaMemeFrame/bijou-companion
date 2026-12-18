@@ -6,6 +6,7 @@ export interface VoiceRecorderState {
   transcribing: boolean
   elapsedMs: number
   level: number
+  deviceLabel: string
   toggle: () => void
   cancel: () => void
 }
@@ -13,11 +14,14 @@ export interface VoiceRecorderState {
 export function useVoiceRecorder(options: {
   onTranscribed: (text: string) => void
   onError: (message: string) => void
+  /** Returns the selected microphone deviceId or 'auto'. */
+  getMicDeviceId?: () => string
 }): VoiceRecorderState {
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [level, setLevel] = useState(0)
+  const [deviceLabel, setDeviceLabel] = useState('')
   const recorderRef = useRef<WavRecorder | null>(null)
   const timerRef = useRef<number | null>(null)
   const startedAtRef = useRef(0)
@@ -46,6 +50,13 @@ export function useVoiceRecorder(options: {
       optionsRef.current.onError('Слишком короткая запись — удерживайте микрофон чуть дольше.')
       return
     }
+    // Digital silence almost always means a virtual cable / muted device is selected, not that Whisper failed.
+    if (result.peak < 0.0012 && result.rms < 0.0002) {
+      optionsRef.current.onError(
+        'Микрофон передаёт тишину. Похоже, выбрано виртуальное устройство (VB-Audio Cable / Steam Streaming) или микрофон выключен. Выберите реальный микрофон в разделе «Голос» → «Микрофон».'
+      )
+      return
+    }
     busyRef.current = true
     setTranscribing(true)
     void window.bijou
@@ -66,8 +77,10 @@ export function useVoiceRecorder(options: {
     if (busyRef.current || recorderRef.current) return
     const rec = new WavRecorder(() => stopRef.current())
     try {
-      await rec.start()
+      const deviceId = optionsRef.current.getMicDeviceId?.() || 'auto'
+      await rec.start(deviceId)
       recorderRef.current = rec
+      setDeviceLabel(rec.deviceLabel)
       startedAtRef.current = Date.now()
       setElapsedMs(0)
       setRecording(true)
@@ -104,5 +117,5 @@ export function useVoiceRecorder(options: {
     }
   }, [])
 
-  return { recording, transcribing, elapsedMs, level, toggle, cancel }
+  return { recording, transcribing, elapsedMs, level, deviceLabel, toggle, cancel }
 }

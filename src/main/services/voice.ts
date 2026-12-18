@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { Settings, VoiceStatus } from '@shared/types'
+import type { Settings, TtsEngine, VoiceStatus } from '@shared/types'
 import { getVoiceScriptPath, resolvePythonPath } from '../paths'
 
 const PROTO = '@@JSON@@'
@@ -15,8 +15,9 @@ interface PendingRequest {
 
 export interface SynthesizeOptions {
   text: string
-  engine: 'edge' | 'silero'
+  engine: TtsEngine
   voice: string
+  piperVoice: string
   rate: string
   pitch: string
   volume: string
@@ -50,6 +51,25 @@ export class VoiceService {
   ) {
     this.cacheDir = join(userDataDir, 'cache', 'tts')
     this.tmpDir = join(userDataDir, 'tmp')
+    this.cleanupCache()
+  }
+
+  /** Removes empty/partial TTS files left by older versions or interrupted Edge-TTS requests. */
+  private cleanupCache(): void {
+    try {
+      if (!existsSync(this.cacheDir)) return
+      for (const name of readdirSync(this.cacheDir)) {
+        const file = join(this.cacheDir, name)
+        try {
+          const st = statSync(file)
+          if (st.isFile() && st.size === 0) rmSync(file, { force: true })
+        } catch {
+          /* ignore single file */
+        }
+      }
+    } catch {
+      /* ignore cache cleanup errors */
+    }
   }
 
   setStatusListener(listener: (status: VoiceStatus) => void): void {
@@ -235,21 +255,32 @@ export class VoiceService {
     }
   }
 
-  private async synthesizeOnce(opts: SynthesizeOptions, outPath: string): Promise<{ audio: Uint8Array; mime: string }> {
-    const payload =
-      opts.engine === 'silero'
-        ? { engine: 'silero', text: opts.text, out: outPath, speaker: opts.speaker, sampleRate: opts.sampleRate }
-        : {
-            engine: 'edge',
-            text: opts.text,
-            out: outPath,
-            voice: opts.voice,
-            rate: opts.rate,
-            pitch: opts.pitch,
-            volume: opts.volume
-          }
-    const res = await this.request('tts', payload, 120_000)
-    const mime = String(res.mime || (opts.engine === 'silero' ? 'audio/wav' : 'audio/mpeg'))
+  private async synthesizeOnce(opts: SynthesizeOptions, engine: TtsEngine, outPath: string): Promise<{ audio: Uint8Array; mime: string }> {
+    let payload: Record<string, unknown>
+    if (engine === 'piper') {
+      payload = {
+        engine: 'piper',
+        text: opts.text,
+        out: outPath,
+        voice: opts.piperVoice || 'irina',
+        rate: opts.rate,
+        modelDir: join(this.userDataDir, 'models', 'piper')
+      }
+    } else if (engine === 'silero') {
+      payload = { engine: 'silero', text: opts.text, out: outPath, speaker: opts.speaker, sampleRate: opts.sampleRate }
+    } else {
+      payload = {
+        engine: 'edge',
+        text: opts.text,
+        out: outPath,
+        voice: opts.voice,
+        rate: opts.rate,
+        pitch: opts.pitch,
+        volume: opts.volume
+      }
+    }
+    const res = await this.request('tts', payload, 150_000)
+    const mime = String(res.mime || (engine === 'edge' ? 'audio/mpeg' : 'audio/wav'))
     const audio = new Uint8Array(readFileSync(outPath))
     try {
       rmSync(outPath, { force: true })
@@ -267,33 +298,46 @@ export class VoiceService {
     }
   }
 
-  async synthesize(opts: SynthesizeOptions): Promise<SynthesizeResult> {
+  private async synthesizeWithEngine(opts: SynthesizeOptions, engine: TtsEngine): Promise<{ audio: Uint8Array; mime: string }> {
     mkdirSync(this.cacheDir, { recursive: true })
-    const ext = opts.engine === 'silero' ? 'wav' : 'mp3'
+    const ext = engine === 'edge' ? 'mp3' : 'wav'
     const outPath = join(this.cacheDir, `tts-${randomUUID()}.${ext}`)
     try {
-      const res = await this.synthesizeOnce(opts, outPath)
-      if (this.state !== 'ready') this.setState('ready')
-      this.refreshCapabilitiesIfNeeded()
-      return { ...res, engine: opts.engine }
+      return await this.synthesizeOnce(opts, engine, outPath)
     } catch (error) {
-      if (opts.engine === 'silero') {
-        this.log(`silero failed, falling back to edge-tts: ${error instanceof Error ? error.message : String(error)}`)
-        try {
-          const fallbackPath = join(this.cacheDir, `tts-${randomUUID()}.mp3`)
-          const res = await this.synthesizeOnce({ ...opts, engine: 'edge' }, fallbackPath)
-          this.refreshCapabilitiesIfNeeded()
-          return { ...res, engine: 'edge' }
-        } catch (fallbackError) {
-          throw new Error(
-            `Silero: ${error instanceof Error ? error.message : String(error)}; Edge-TTS: ${
-              fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
-            }`
-          )
-        }
+      // Remove failed/empty output so no 0-byte files accumulate in cache/tts.
+      try {
+        rmSync(outPath, { force: true })
+      } catch {
+        /* ignore */
       }
       throw error
     }
+  }
+
+  /**
+   * Engine fallback chain:
+   *   piper  → edge           (offline first, online fallback)
+   *   edge   → piper          (online request falls back to the local voice on failure)
+   *   silero → piper → edge   (optional PyTorch engine falls back to Piper, then Edge)
+   */
+  async synthesize(opts: SynthesizeOptions): Promise<SynthesizeResult> {
+    const order: TtsEngine[] = opts.engine === 'piper' ? ['piper', 'edge'] : opts.engine === 'edge' ? ['edge', 'piper'] : ['silero', 'piper', 'edge']
+    const errors: string[] = []
+    for (const engine of order) {
+      try {
+        const res = await this.synthesizeWithEngine(opts, engine)
+        if (engine !== opts.engine) this.log(`TTS fallback: ${opts.engine} → ${engine} (${errors.join('; ')})`)
+        if (this.state !== 'ready') this.setState('ready')
+        this.refreshCapabilitiesIfNeeded()
+        return { ...res, engine }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        errors.push(`${engine}: ${message}`)
+        this.log(`TTS engine ${engine} failed: ${message}`)
+      }
+    }
+    throw new Error(`Не удалось озвучить текст (${errors.join('; ')})`)
   }
 
   /** Local faster-whisper through the sidecar. */

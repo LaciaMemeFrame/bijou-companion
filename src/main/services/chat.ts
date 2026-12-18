@@ -255,6 +255,7 @@ export class ChatService {
       text,
       engine: voice.ttsEngine,
       voice: voice.edgeVoice,
+      piperVoice: voice.piperVoice || 'irina',
       rate: shiftSigned(voice.edgeRate, deltas.rate, '%', -50, 100),
       pitch: shiftSigned(voice.edgePitch, deltas.pitch, 'Hz', -50, 50),
       volume: voice.edgeVolume,

@@ -10,6 +10,11 @@ function asEmotion(value: unknown): Emotion {
   return typeof value === 'string' && (allowed as string[]).includes(value) ? (value as Emotion) : 'neutral'
 }
 
+function asAction(value: unknown): string | null {
+  const allowed = ['wave', 'dance', 'stretch', 'spin', 'poke']
+  return typeof value === 'string' && allowed.includes(value) ? value : null
+}
+
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v))
 }
@@ -66,6 +71,8 @@ function OverlayApp(): JSX.Element {
     let dragOriginReady = false
     let dragOrigin = { x: 0, y: 0 }
     let dragPointer = { x: 0, y: 0 }
+    let dragStart: { x: number; y: number; t: number } | null = null
+    let dragReacted = false
 
     // ── Speech & audio graph (closure-local) ──
     const audioEl = new Audio()
@@ -293,6 +300,10 @@ function OverlayApp(): JSX.Element {
       if (chromaMode) return
       if (dragging) {
         if (dragOriginReady) {
+          if (!dragReacted && dragStart && Math.hypot(e.screenX - dragStart.x, e.screenY - dragStart.y) > 4) {
+            dragReacted = true
+            stage.setDragging(true)
+          }
           api.overlaySetPosition(dragOrigin.x + (e.screenX - dragPointer.x), dragOrigin.y + (e.screenY - dragPointer.y))
         }
         return
@@ -317,7 +328,9 @@ function OverlayApp(): JSX.Element {
       e.preventDefault()
       dragging = true
       dragOriginReady = false
+      dragReacted = false
       dragPointer = { x: e.screenX, y: e.screenY }
+      dragStart = { x: e.screenX, y: e.screenY, t: performance.now() }
       updateInteractive(true)
       void api
         .overlayBeginDrag()
@@ -333,6 +346,15 @@ function OverlayApp(): JSX.Element {
       if (!dragging) return
       dragging = false
       dragOriginReady = false
+      const info = dragStart
+      dragStart = null
+      const moved = info ? Math.hypot(e.screenX - info.x, e.screenY - info.y) : 0
+      if (dragReacted) stage.setDragging(false)
+      // A short click without movement is a friendly poke: the avatar hops and throws her arms up.
+      if (e.type !== 'pointercancel' && !dragReacted && info && moved <= 5 && performance.now() - info.t < 450) {
+        stage.poke()
+      }
+      dragReacted = false
       const hit = stage.hitTest(e.clientX, e.clientY)
       lastHit = !hit
       updateInteractive(hit)
@@ -448,6 +470,12 @@ function OverlayApp(): JSX.Element {
     unsubs.push(
       api.on(IPC.evStopSpeech, () => {
         stopSpeech()
+      })
+    )
+    unsubs.push(
+      api.on(IPC.evAction, (payload) => {
+        const action = asAction(payload)
+        if (action) stage.playAction(action)
       })
     )
 

@@ -127,19 +127,44 @@ async function interactionCheck(opts: SmokeOptions): Promise<Record<string, unkn
     overlay.webContents.executeJavaScript(
       `window.dispatchEvent(new PointerEvent('${type}', { clientX: ${x}, clientY: ${y}, screenX: ${x}, screenY: ${y}, bubbles: true, button: 0 })); true`
     )
-  await dispatch('pointermove', 240, 310)
-  await sleep(400)
-  const hit = windows.overlayInteractive
+  // Reset hover state first (the real cursor may have been over the avatar and left `lastHit` out of sync).
+  const pointer = (type: string, cx: number, cy: number, sx: number, sy: number): Promise<unknown> =>
+    overlay.webContents.executeJavaScript(
+      `window.dispatchEvent(new PointerEvent('${type}', { clientX: ${cx}, clientY: ${cy}, screenX: ${sx}, screenY: ${sy}, bubbles: true, button: 0, pointerId: 7 })); true`
+    )
+  // Reset hover state first (the real cursor may have been over the avatar and left `lastHit` out of sync).
   await dispatch('pointermove', 6, 6)
+  await sleep(350)
+  const before = windows.overlayInteractive
+  await dispatch('pointermove', 240, 340)
+  await sleep(500)
+  const hit = windows.overlayInteractive
+
+  // Synthetic drag through the real renderer path: pointerdown → move 30px right / 10px up → pointerup.
+  await pointer('pointerdown', 240, 340, ox + 240, oy + 340)
+  await sleep(320)
+  await pointer('pointermove', 270, 330, ox + 270, oy + 330)
   await sleep(400)
-  const miss = windows.overlayInteractive
-  // Drag API: move window and restore.
-  windows.overlayBeginDrag()
-  windows.overlaySetPosition(ox - 20, oy - 14)
-  await sleep(200)
   const [nx, ny] = overlay.getPosition()
   windows.overlaySetPosition(ox, oy)
-  await sleep(120)
+  await sleep(150)
+  await pointer('pointerup', 270, 330, ox + 270, oy + 330)
+  await sleep(350)
+  const dragOk = Math.abs(nx - (ox + 30)) <= 3 && Math.abs(ny - (oy - 10)) <= 3
+
+  // Quick click without movement = poke reaction; capture a frame while the hop plays.
+  await pointer('pointermove', 240, 340, ox + 240, oy + 340)
+  await sleep(150)
+  await pointer('pointerdown', 240, 340, ox + 240, oy + 340)
+  await sleep(60)
+  await pointer('pointerup', 240, 340, ox + 240, oy + 340)
+  await sleep(230)
+  const pokeShots = await capture(windows, '05-poke', opts.outDir)
+  await sleep(1100)
+
+  await dispatch('pointermove', 6, 6)
+  await sleep(450)
+  const miss = windows.overlayInteractive
   // Scale via renderer IPC path.
   const oldScale = settingsStore.get().avatar.scale
   const applied = await overlay.webContents.executeJavaScript('window.bijou.overlaySetScale(1.15)')
@@ -147,14 +172,15 @@ async function interactionCheck(opts: SmokeOptions): Promise<Record<string, unkn
   const scaleSet = settingsStore.get().avatar.scale
   settingsStore.update({ avatar: { scale: oldScale } })
   await sleep(250)
-  const movedOk = Math.abs(nx - (ox - 20)) <= 2 && Math.abs(ny - (oy - 14)) <= 2
   return {
-    ok: hit === true && miss === false && movedOk && applied === 1.15 && scaleSet === 1.15,
+    ok: before === false && hit === true && miss === false && dragOk && applied === 1.15 && scaleSet === 1.15,
+    before,
     hit,
     miss,
     movedFrom: [ox, oy],
     movedTo: [nx, ny],
-    movedOk,
+    dragOk,
+    pokeShots,
     applied,
     scaleSet
   }
@@ -330,6 +356,12 @@ async function runOpencodeChecks(opts: SmokeOptions): Promise<Record<string, unk
   )
   checks.shellReply = shellReply
   checks.shellOk = shellOk
+
+  // Animation request: "станцуй" → play_animation {"action":"dance"}.
+  const danceReply = await opencodeAsk(opts, 'Станцуй, пожалуйста!', 120_000)
+  const chatText3 = (await panelEval<string>(windows, 'document.querySelector(".chat-list")?.innerText || ""')) || ''
+  checks.danceReply = danceReply
+  checks.danceToolSeen = chatText3.includes('play_animation') || chatText3.includes('Анимация: dance')
   await capture(windows, 'opencode-planner-final', outDir)
 
   checks.ok = Boolean(
@@ -338,7 +370,9 @@ async function runOpencodeChecks(opts: SmokeOptions): Promise<Record<string, unk
       screenshotReply.trim().length > 5 &&
       (after > before || checks.screenshotToolSeen) &&
       shellModalSeen &&
-      shellOk
+      shellOk &&
+      danceReply.trim().length > 5 &&
+      checks.danceToolSeen
   )
   return checks
 }
@@ -442,6 +476,20 @@ export async function runSmokeTest(opts: SmokeOptions): Promise<void> {
       const emotionShots = await capture(windows, '03-emotion', outDir)
       result.emotionShots = emotionShots
       logStep(`emotion screenshots: ${emotionShots.join(', ')}`)
+
+      // Procedural actions: dance and stretch screenshots mid-animation.
+      chat.showAction('dance')
+      await sleep(1250)
+      const danceShots = await capture(windows, '03b-dance', outDir)
+      result.danceShots = danceShots
+      logStep(`dance screenshots: ${danceShots.join(', ')}`)
+      await sleep(3500)
+      chat.showAction('stretch')
+      await sleep(1500)
+      const stretchShots = await capture(windows, '03c-stretch', outDir)
+      result.stretchShots = stretchShots
+      logStep(`stretch screenshots: ${stretchShots.join(', ')}`)
+      await sleep(2200)
 
       // Interaction: raycast hover hit/miss, drag position API, wheel-scale IPC path.
       const interaction = await interactionCheck(opts)

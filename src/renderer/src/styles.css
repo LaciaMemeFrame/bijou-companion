@@ -964,11 +964,24 @@ kbd {
   flex-wrap: wrap;
   flex: 0 0 auto;
 }
+.chat-toolbar-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
 .emotion-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.action-chip {
+  border-color: rgba(167, 139, 250, 0.24);
+}
+.action-chip:hover {
+  border-color: rgba(167, 139, 250, 0.55) !important;
+  background: rgba(167, 139, 250, 0.13) !important;
 }
 .chips-label {
   color: var(--dim);

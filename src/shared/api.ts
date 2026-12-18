@@ -70,6 +70,8 @@ export interface BijouApi {
   stopSpeech(): Promise<void>
   clearHistory(): Promise<void>
   showEmotion(emotion: string): Promise<void>
+  /** Plays a procedural avatar animation: wave | dance | stretch | spin | poke. */
+  playAction(action: string): Promise<void>
   testTts(text: string): Promise<{ ok: boolean; error?: string }>
   transcribe(audio: Uint8Array, mime: string): Promise<TranscribeResult>
   pingVoice(): Promise<VoiceStatus>

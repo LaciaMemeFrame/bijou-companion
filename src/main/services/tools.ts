@@ -10,6 +10,26 @@ import type { MemoryService } from './memory'
 import type { OpencodeService } from './opencode'
 import { normalizeEmotion } from './persona'
 
+export const ANIMATION_ACTIONS = ['wave', 'dance', 'stretch', 'spin', 'poke'] as const
+export type AnimationAction = (typeof ANIMATION_ACTIONS)[number]
+
+export function normalizeAnimationAction(value: unknown): AnimationAction | null {
+  if (typeof value !== 'string') return null
+  const key = value.trim().toLowerCase().replace(/[^a-z]/g, '')
+  const aliases: Record<string, AnimationAction> = {
+    wave: 'wave',
+    wavehand: 'wave',
+    dance: 'dance',
+    dancing: 'dance',
+    stretch: 'stretch',
+    spin: 'spin',
+    twirl: 'spin',
+    rotate: 'spin',
+    poke: 'poke'
+  }
+  return aliases[key] ?? null
+}
+
 export interface ToolRuntime {
   settings: Settings
   memory: MemoryService
@@ -17,6 +37,7 @@ export interface ToolRuntime {
   opencode: OpencodeService
   notify: (activity: ToolActivity) => void
   onEmotion: (emotion: Emotion) => void
+  onAction: (action: AnimationAction) => void
 }
 
 export interface ToolResult {
@@ -78,6 +99,19 @@ export const TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
       name: 'take_screenshot',
       description: 'Сделать снимок основного экрана, сохранить PNG в Pictures\\Bijou Screenshots и скопировать картинку в буфер обмена. Безопасное действие.',
       parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'play_animation',
+      description: 'Показать анимацию аватара: wave (помахать рукой), dance (станцевать), stretch (потянуться), spin (покрутиться), poke (среагировать на щелчок). Безопасное действие.',
+      parameters: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['wave', 'dance', 'stretch', 'spin', 'poke'] } },
+        required: ['action'],
+        additionalProperties: false
+      }
     }
   },
   {
@@ -397,6 +431,8 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
       return String(args.path ?? '')
     case 'take_screenshot':
       return 'основной экран'
+    case 'play_animation':
+      return String(args.action ?? '')
     case 'write_file':
       return `${String(args.path ?? '')} (${String(args.content ?? '').length} симв.)`
     case 'run_shell':
@@ -418,6 +454,7 @@ function summarizeResult(data: unknown): string {
   const obj = data as Record<string, unknown>
   if (typeof obj.message === 'string') return obj.message
   if (typeof obj.savedTo === 'string') return `Скриншот сохранён: ${obj.savedTo}`
+  if (typeof obj.action === 'string') return `Анимация: ${obj.action}`
   if (typeof obj.opened === 'string') return `Открыто: ${obj.opened}`
   if (typeof obj.launched === 'string') return `Запущено: ${obj.launched}`
   if (Array.isArray(obj.entries)) return `Элементов: ${obj.entries.length}`
@@ -591,6 +628,13 @@ async function runTool(name: string, args: Record<string, unknown>, runtime: Too
       const emotion = normalizeEmotion(args.emotion)
       runtime.onEmotion(emotion)
       return { ok: true, data: { emotion } }
+    }
+
+    case 'play_animation': {
+      const action = normalizeAnimationAction(args.action)
+      if (!action) return { ok: false, error: `Неизвестная анимация: ${String(args.action ?? '')}. Доступны: ${ANIMATION_ACTIONS.join(', ')}` }
+      runtime.onAction(action)
+      return { ok: true, data: { action } }
     }
 
     default:

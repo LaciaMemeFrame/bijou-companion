@@ -285,6 +285,12 @@ export class WindowManager implements UiBridge {
   private applyMouseMode(): void {
     const win = this.overlay
     if (!win || win.isDestroyed()) return
+    // Automated smoke runs drive the renderer with synthetic DOM pointer events; never let a real cursor
+    // (or a physical click on the test window) interfere with them.
+    if (process.env.BIJOU_SMOKE) {
+      win.setIgnoreMouseEvents(true, { forward: false })
+      return
+    }
     const s = this.getSettings()
     if (s.avatar.chromaMode || !s.avatar.clickThrough) {
       win.setIgnoreMouseEvents(false)

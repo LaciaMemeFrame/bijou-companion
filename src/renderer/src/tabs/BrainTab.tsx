@@ -248,6 +248,7 @@ export function BrainTab(props: BrainTabProps): JSX.Element {
           <span className="chip chip-warn">delete_path · подтверждение</span>
           <span className="chip chip-danger">run_shell · подтверждение</span>
           <span className="chip chip-danger">opencode_task · подтверждение</span>
+          <span className="chip">play_animation</span>
           <span className="chip">remember_fact</span>
           <span className="chip">set_emotion</span>
         </div>

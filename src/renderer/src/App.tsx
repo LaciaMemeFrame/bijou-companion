@@ -472,6 +472,7 @@ export function App(): JSX.Element {
               onStopSpeech={() => void window.bijou.stopSpeech()}
               onClearHistory={() => void clearHistory()}
               onEmotion={(emotion) => void window.bijou.showEmotion(emotion)}
+              onAction={(action) => void window.bijou.playAction(action)}
             />
           )}
           {tab === 'avatar' && (

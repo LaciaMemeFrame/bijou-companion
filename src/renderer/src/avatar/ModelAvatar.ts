@@ -18,6 +18,8 @@ export interface LoadedAvatarInfo {
   notes: string[]
 }
 
+export type AvatarActionName = 'wave' | 'dance' | 'stretch' | 'spin' | 'poke'
+
 export interface AvatarController {
   root: THREE.Object3D
   info: LoadedAvatarInfo
@@ -27,6 +29,10 @@ export interface AvatarController {
   setOptions(options: AvatarOptions): void
   update(dt: number, time: number): void
   dispose(): void
+  /** Optional interactive reactions (implemented by the procedural virtual rig). */
+  setDragging?(dragging: boolean): void
+  playAction?(action: string): void
+  poke?(): void
 }
 
 interface Pose {
@@ -156,9 +162,15 @@ export class ModelAvatar implements AvatarController {
   private readonly armProxyPivots: { pivot: THREE.Group; side: number }[] = []
   private armAngleL = 62 * DEG
   private armAngleR = 62 * DEG
-  private nextWaveAt = 5.5 + Math.random() * 2.5
-  private waveStart = -1
-  private waveSide = 1
+
+  // Procedural action state machine (idle actions + explicit buttons/tools) and drag/poke reactions.
+  private action: { name: AvatarActionName; start: number; explicit: boolean } | null = null
+  private nextIdleAt = 5.5 + Math.random() * 2.5
+  private firstIdleDone = false
+  private dragging = false
+  private dragBlend = 0
+  private dragTime = 0
+  private landing = 0
 
   private readonly tmpEuler = new THREE.Euler()
   private readonly tmpQuat = new THREE.Quaternion()
@@ -459,6 +471,34 @@ vec3 bijouArmDeform(vec3 p) {
     if (this.mouthMesh && !this.options.proceduralMouth) this.mouthMesh.visible = false
   }
 
+  /** While the avatar window is dragged she dangles, raises her arms, and lands with a small squash-bounce. */
+  setDragging(dragging: boolean): void {
+    if (this.dragging && !dragging) this.landing = 1
+    this.dragging = dragging
+    if (dragging) {
+      this.dragTime = 0
+      if (this.action && !this.action.explicit) this.action = null
+    }
+  }
+
+  /** Explicit animation request from the UI or the play_animation tool. */
+  playAction(action: string): void {
+    const allowed: AvatarActionName[] = ['wave', 'dance', 'stretch', 'spin', 'poke']
+    const name = allowed.find((a) => a === action)
+    if (!name) return
+    if (name === 'poke') {
+      this.poke()
+      return
+    }
+    if (this.action && !this.action.explicit) this.action = null
+    this.action = { name, start: this.lastTime, explicit: true }
+  }
+
+  /** Short surprised reaction to a click on the avatar. */
+  poke(): void {
+    this.action = { name: 'poke', start: this.lastTime, explicit: true }
+  }
+
   private setMorph(bindings: MorphBinding[], value: number): void {
     const v = clamp(value, 0, 1)
     for (const b of bindings) {
@@ -517,78 +557,196 @@ vec3 bijouArmDeform(vec3 p) {
     p.armL = damp(p.armL, t.armL, 5, dt)
     p.armR = damp(p.armR, t.armR, 5, dt)
 
-    // ── Root: breathing, bouncy step, hip sway & weight shift ──
+    // ── Idle action scheduler, drag/landing state ──
+    this.dragBlend = damp(this.dragBlend, this.dragging ? 1 : 0, 9, dt)
+    if (this.dragging) this.dragTime += dt
+    this.landing = damp(this.landing, 0, 5.2, dt)
+    const drag = this.dragBlend
+    const landing = this.landing
+
+    if (this.action && !this.action.explicit && (this.speaking || this.dragging)) {
+      // Speech or dragging interrupts scheduled idle actions (explicit actions continue).
+      this.action = null
+      this.nextIdleAt = time + 6 + Math.random() * 5
+    }
+    if (!this.action && idle && !this.speaking && !this.dragging && time >= this.nextIdleAt) {
+      let name: AvatarActionName = 'wave'
+      if (this.firstIdleDone) {
+        const roll = Math.random()
+        name = roll < 0.4 ? 'wave' : roll < 0.64 ? 'stretch' : 'dance'
+      }
+      this.firstIdleDone = true
+      this.action = { name, start: time, explicit: false }
+    }
+
+    // ── Action timelines: offsets layered on top of the emotion pose ──
+    let actArmL = 0
+    let actArmR = 0
+    let actRotZ = 0
+    let actRotY = 0
+    let actPosX = 0
+    let actPosY = 0
+    let actScaleY = 0
+    let actHeadPitch = 0
+    let actHeadRoll = 0
+    let actHeadYaw = 0
+    let actBounceAdd = 0
+    let bounceSpeedMul = 1
+    let wingBoost = 0
+    let hairBoost = 0
+    if (this.action) {
+      const at = time - this.action.start
+      const name = this.action.name
+      let duration = 2.8
+      if (name === 'wave') {
+        const env = smoothstep(0, 0.35, at) * (1 - smoothstep(2.05, 2.7, at))
+        const lift = 88 * env + 14 * Math.sin((at - 0.3) * 9.2) * env
+        actArmR -= lift
+        actHeadRoll += 0.065 * env
+        actHeadYaw += 0.05 * env
+        actRotZ += 0.03 * env * Math.sin(at * 4.2)
+        actBounceAdd += 0.018 * env * Math.abs(Math.sin(at * 4.6))
+        wingBoost += 1.2 * env
+      } else if (name === 'stretch') {
+        duration = 3.4
+        const env = smoothstep(0, 0.55, at) * (1 - smoothstep(2.42, 3.2, at))
+        actArmL -= 104 * env
+        actArmR -= 104 * env
+        actPosY += 0.045 * env
+        actScaleY += 0.035 * env
+        actHeadPitch -= 0.14 * env
+        actRotZ += 0.02 * env * Math.sin(at * 2.4)
+        wingBoost += 2.2 * env
+        hairBoost += 0.6 * env
+      } else if (name === 'dance') {
+        duration = 4.4
+        const env = smoothstep(0, 0.3, at) * (1 - smoothstep(3.72, 4.35, at))
+        bounceSpeedMul = 1.22
+        const beat = Math.sin(at * 7.0)
+        const beat2 = Math.cos(at * 14.0)
+        actBounceAdd = 0.034 * env
+        actRotZ += 0.095 * env * beat
+        actPosX += 0.045 * env * Math.sin(at * 3.5 + 0.4)
+        actRotY += 0.15 * env * Math.sin(at * 3.5 + 1.1)
+        actArmL -= env * (52 + 42 * beat)
+        actArmR -= env * (52 - 42 * beat)
+        actHeadPitch += 0.028 * env * beat2
+        actHeadRoll += 0.085 * env * beat
+        actHeadYaw += 0.05 * env * Math.sin(at * 3.5 + 0.7)
+        actScaleY -= 0.022 * env * Math.abs(beat2)
+        wingBoost += 2.8 * env
+        hairBoost += 1.6 * env
+      } else if (name === 'spin') {
+        duration = 1.35
+        const prog = clamp(at / 1.1, 0, 1)
+        const ease = prog * prog * (3 - 2 * prog)
+        const env = smoothstep(0, 0.2, at) * (1 - smoothstep(1.05, 1.35, at))
+        actRotY += Math.PI * 2 * ease
+        actArmL -= 44 * env
+        actArmR -= 44 * env
+        actPosY += 0.035 * env * Math.abs(Math.sin(at * 9))
+        actScaleY += 0.018 * env
+        wingBoost += 2.4 * env
+        hairBoost += 1.4 * env
+      } else if (name === 'poke') {
+        duration = 1.15
+        const env = smoothstep(0, 0.07, at) * (1 - smoothstep(0.45, 1.1, at))
+        actBounceAdd += 0.065 * env * Math.abs(Math.sin(at * 17))
+        actArmL -= 28 * env
+        actArmR -= 28 * env
+        actHeadRoll += 0.095 * env * Math.sin(at * 19)
+        actHeadPitch -= 0.035 * env
+        actRotZ += 0.055 * env * Math.sin(at * 15)
+        actScaleY -= 0.035 * env * Math.cos(at * 17)
+        wingBoost += 2.0 * env
+      }
+      if (at >= duration) {
+        const wasExplicit = this.action.explicit
+        this.action = null
+        if (wasExplicit) this.nextIdleAt = Math.max(this.nextIdleAt, time + 7 + Math.random() * 5)
+        else this.nextIdleAt = time + 6 + Math.random() * 6
+      }
+    }
+
+    // ── Root: breathing, bouncy step, hip sway, weight shift, actions & drag reactions ──
     const breath = 0.5 + 0.5 * Math.sin(time * 1.55)
-    this.root.scale.set(1 + 0.004 * breath * idle, 1 + 0.01 * breath * idle, 1 + 0.004 * breath * idle)
-    const bounceWave = Math.abs(Math.sin(time * p.bounceSpeed * 0.9))
-    const bounce = (bounceWave + (this.emotion === 'joy' ? 0.32 * Math.abs(Math.sin(time * p.bounceSpeed * 1.8)) : 0)) * p.bounce * idle
+    const baseScaleXZ = 1 + 0.004 * breath * idle
+    const baseScaleY = 1 + 0.01 * breath * idle
+    const totalStretch = actScaleY - landing * 0.035 * Math.max(0, Math.sin(time * 16))
+    this.root.scale.set(
+      baseScaleXZ * (1 - 0.5 * Math.max(0, totalStretch)),
+      baseScaleY * (1 + totalStretch),
+      baseScaleXZ * (1 - 0.5 * Math.max(0, totalStretch))
+    )
+    const effectiveBounceSpeed = p.bounceSpeed * bounceSpeedMul
+    const bounceWave = Math.abs(Math.sin(time * effectiveBounceSpeed * 0.9))
+    const bounce = (bounceWave + (this.emotion === 'joy' ? 0.32 * Math.abs(Math.sin(time * effectiveBounceSpeed * 1.8)) : 0)) * p.bounce * idle
     const talkBob = this.speaking ? 0.013 * level + 0.006 * level * Math.sin(time * 11.5) : 0
-    this.root.position.y = p.lift + bounce + talkBob
+    const dragRotZ = drag * (0.085 * Math.sin(this.dragTime * 7.4) + 0.03 * Math.sin(this.dragTime * 3.1))
+    const landingBounce = landing * 0.04 * Math.abs(Math.sin(time * 16))
+    this.root.position.y = p.lift + bounce + talkBob + actPosY + actBounceAdd + landingBounce
     this.root.position.x =
       idle * (0.028 + p.sway * 0.35) * Math.sin(time * (p.swaySpeed * 0.58 + 0.18)) +
-      (this.speaking ? 0.008 * level * Math.sin(time * 2.9) : 0)
-    this.root.rotation.x = idle * 0.008 * Math.sin(time * 1.05 + 0.3) + (this.speaking ? 0.006 * level * Math.sin(time * 5.4) : 0)
-    this.root.rotation.y = idle * p.sway * 0.75 * Math.sin(time * p.swaySpeed * 0.62 + 1.1) + (this.speaking ? 0.015 * level * Math.sin(time * 5.2) : 0)
-    this.root.rotation.z = idle * p.sway * 1.25 * Math.sin(time * p.swaySpeed) + (this.speaking ? 0.012 * level * Math.sin(time * 8.3) : 0)
+      (this.speaking ? 0.008 * level * Math.sin(time * 2.9) : 0) +
+      actPosX +
+      drag * 0.018 * Math.sin(this.dragTime * 7.4)
+    this.root.rotation.x = idle * 0.008 * Math.sin(time * 1.05 + 0.3) + (this.speaking ? 0.006 * level * Math.sin(time * 5.4) : 0) - drag * 0.02
+    this.root.rotation.y =
+      idle * p.sway * 0.75 * Math.sin(time * p.swaySpeed * 0.62 + 1.1) +
+      (this.speaking ? 0.015 * level * Math.sin(time * 5.2) : 0) +
+      actRotY
+    this.root.rotation.z =
+      idle * p.sway * 1.25 * Math.sin(time * p.swaySpeed) +
+      (this.speaking ? 0.012 * level * Math.sin(time * 8.3) : 0) +
+      actRotZ +
+      dragRotZ +
+      landing * 0.035 * Math.sin(time * 13)
 
     // ── Head pivot ──
     if (this.headPivot) {
       const pitch =
         p.pitch +
         idle * (0.028 * Math.sin(time * 1.15 + 0.4) + 0.012 * Math.sin(time * 2.37)) +
-        (this.speaking ? level * (-0.042 + 0.024 * Math.sin(time * 10.5)) : 0)
+        (this.speaking ? level * (-0.042 + 0.024 * Math.sin(time * 10.5)) : 0) +
+        actHeadPitch -
+        drag * 0.045 +
+        landing * 0.05 * Math.sin(time * 15)
       const yaw =
         p.yaw +
         idle * (0.085 * Math.sin(time * 0.55 + 0.9) + 0.03 * Math.sin(time * 1.37)) +
-        (this.speaking ? 0.035 * level * Math.sin(time * 6.8) : 0)
+        (this.speaking ? 0.035 * level * Math.sin(time * 6.8) : 0) +
+        actHeadYaw
       const roll =
         p.roll +
         idle * 0.042 * Math.sin(time * 0.83 + 2.1) +
-        (this.speaking ? 0.045 * level * (this.tone - 0.5) * Math.sin(time * 7.4) : 0)
+        (this.speaking ? 0.045 * level * (this.tone - 0.5) * Math.sin(time * 7.4) : 0) +
+        actHeadRoll +
+        drag * (0.065 * Math.sin(this.dragTime * 7.4 + 0.6) + 0.02 * Math.sin(this.dragTime * 3.4)) +
+        landing * 0.04 * Math.sin(time * 14 + 0.5)
       this.tmpEuler.set(pitch, yaw, roll, 'YXZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       this.headPivot.position.copy(this.headBasePos)
-      this.headPivot.position.y += idle * 0.008 * (breath - 0.5) * 0.4
+      this.headPivot.position.y += idle * 0.008 * (breath - 0.5) * 0.4 + actPosY * 0.3
       this.headPivot.position.x = idle * 0.012 * Math.sin(time * (p.swaySpeed * 0.58 + 0.18) + 0.6)
       this.headPivot.quaternion.copy(this.tmpQuat)
     }
 
-    // ── Arms: natural lowered pose, idle wave, speech gestures & emotion poses ──
+    // ── Arms: lowered pose, wave/stretch/dance/spin, speech gestures, drag & poke reactions ──
     if (this.armProxyPivots.length) {
       let targetL = p.armL
       let targetR = p.armR
       if (idle) {
         targetL += 2.4 * Math.sin(time * p.swaySpeed * 0.9 + 0.7)
         targetR += 2.4 * Math.sin(time * p.swaySpeed * 0.9 + 0.7 + 2.1)
-        if (!this.speaking) {
-          if (this.waveStart < 0 && time >= this.nextWaveAt) {
-            this.waveStart = time
-            this.waveSide = Math.random() < 0.5 ? -1 : 1
-          }
-          if (this.waveStart >= 0) {
-            const wt = time - this.waveStart
-            if (wt > 2.8) {
-              this.waveStart = -1
-              this.nextWaveAt = time + 10 + Math.random() * 7
-            } else {
-              const env = smoothstep(0, 0.38, wt) * (1 - smoothstep(2.05, 2.7, wt))
-              const lift = 88 * env + 14 * Math.sin((wt - 0.3) * 9.2) * env
-              if (this.waveSide > 0) targetR -= lift
-              else targetL -= lift
-            }
-          }
-        } else if (this.waveStart >= 0) {
-          // Speech started mid-wave: abort the wave smoothly and reschedule it later.
-          this.waveStart = -1
-          this.nextWaveAt = time + 7 + Math.random() * 5
-        }
       }
       if (this.speaking) {
         targetL -= level * (4 + 8 * Math.max(0, Math.sin(time * 2.75 + 0.3)))
         targetR -= level * (4 + 8 * Math.max(0, Math.sin(time * 2.75 + 0.3 + Math.PI)))
       }
-      this.armAngleL = damp(this.armAngleL, clamp(targetL, -35, 88) * DEG, 10, dt)
-      this.armAngleR = damp(this.armAngleR, clamp(targetR, -35, 88) * DEG, 10, dt)
+      targetL += actArmL + drag * (-26 - 6 * Math.sin(this.dragTime * 9.5))
+      targetR += actArmR + drag * (-26 - 6 * Math.sin(this.dragTime * 9.5 + 1.1)) + landing * 6 * Math.sin(time * 14)
+      this.armAngleL = damp(this.armAngleL, clamp(targetL, -55, 88) * DEG, 10, dt)
+      this.armAngleR = damp(this.armAngleR, clamp(targetR, -55, 88) * DEG, 10, dt)
       this.armUniforms.angleL.value = this.armAngleL
       this.armUniforms.angleR.value = this.armAngleR
       for (const rec of this.armProxyPivots) {
@@ -596,16 +754,27 @@ vec3 bijouArmDeform(vec3 p) {
       }
     }
 
-    // ── Hair & wings secondary motion ──
+    // ── Hair & wings secondary motion (boosted by actions, dragging and speech) ──
+    const hairAmpX = idle * 0.03 + (this.speaking ? 0.035 * level : 0) + 0.018 * hairBoost + 0.02 * drag
+    const hairAmpZ = idle * 0.048 + (this.speaking ? 0.025 * level : 0) + 0.028 * hairBoost + 0.035 * drag
+    const hairSpeed = 1 + 0.55 * hairBoost
     for (const rec of this.hairPivots) {
-      const x = idle * 0.03 * Math.sin(time * 1.45 + rec.phase) + (this.speaking ? 0.035 * level * Math.sin(time * 9 + rec.phase) : 0)
-      const z = idle * 0.048 * Math.sin(time * 1.08 + rec.phase * 1.3) + (this.speaking ? 0.025 * level * Math.sin(time * 7.2 + rec.phase) : 0)
+      const x =
+        hairAmpX * Math.sin(time * 1.45 * hairSpeed + rec.phase) +
+        0.012 * Math.sin(time * 3.1 + rec.phase * 2.0) * (idle + drag)
+      const z =
+        hairAmpZ * Math.sin(time * 1.08 * hairSpeed + rec.phase * 1.3) +
+        0.016 * hairBoost * Math.sin(time * 4.6 + rec.phase)
       this.tmpEuler.set(x, 0, z, 'XYZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       rec.pivot.quaternion.copy(rec.baseQuat).multiply(this.tmpQuat)
     }
+    const wingAmp = idle * 0.26 + wingBoost * 0.2 + drag * 0.12
+    const wingSpeed = 2.5 + wingBoost * 2.2 + drag * 1.5
     for (const rec of this.wingPivots) {
-      this.tmpEuler.set(0, idle * 0.26 * Math.sin(time * 2.5 + rec.phase), idle * 0.1 * Math.sin(time * 3.2 + rec.phase), 'XYZ')
+      const wy = wingAmp * Math.sin(time * wingSpeed + rec.phase) + (this.speaking ? 0.06 * level * Math.sin(time * 9 + rec.phase) : 0)
+      const wz = (idle * 0.1 + wingBoost * 0.07 + drag * 0.05) * Math.sin(time * wingSpeed * 1.25 + rec.phase)
+      this.tmpEuler.set(0, wy, wz, 'XYZ')
       this.tmpQuat.setFromEuler(this.tmpEuler)
       rec.pivot.quaternion.copy(rec.baseQuat).multiply(this.tmpQuat)
     }

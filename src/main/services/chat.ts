@@ -20,7 +20,7 @@ import type { ConfirmService } from './confirm'
 import type { MemoryService } from './memory'
 import type { OpencodeService } from './opencode'
 import { buildSystemPrompt, cleanForSpeech, normalizeEmotion, parseAssistantText, TagStreamFilter } from './persona'
-import type { ToolRuntime } from './tools'
+import { normalizeAnimationAction, type ToolRuntime } from './tools'
 import type { TwitchService } from './twitch'
 import type { VoiceService, SynthesizeOptions } from './voice'
 
@@ -186,6 +186,9 @@ export class ChatService {
       onEmotion: (emotion: Emotion) => {
         currentEmotion = emotion
         this.ui.toOverlay(IPC.evEmotion, emotion)
+      },
+      onAction: (action) => {
+        this.ui.toOverlay(IPC.evAction, action)
       }
     }
 
@@ -409,6 +412,13 @@ export class ChatService {
   showEmotion(value: unknown): void {
     const emotion = normalizeEmotion(value)
     this.ui.toOverlay(IPC.evEmotion, emotion)
+  }
+
+  /** Plays an explicit procedural animation on the avatar (UI buttons or play_animation tool). */
+  showAction(value: unknown): void {
+    const action = normalizeAnimationAction(value)
+    if (!action) return
+    this.ui.toOverlay(IPC.evAction, action)
   }
 
   // ───────────────────────────── Twitch chat ─────────────────────────────

@@ -222,6 +222,8 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.chatEmotion, (_event, emotion: unknown): void => chat.showEmotion(emotion))
 
+  ipcMain.handle(IPC.chatAction, (_event, action: unknown): void => chat.showAction(action))
+
   ipcMain.handle(IPC.voiceTestTts, (_event, text: unknown) => chat.previewVoice(typeof text === 'string' ? text : 'Привет! Это тест моего голоса.'))
 
   ipcMain.handle(IPC.voiceTranscribe, (_event, audio: unknown, mime: unknown) => {

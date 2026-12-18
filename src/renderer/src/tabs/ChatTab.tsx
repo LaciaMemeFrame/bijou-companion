@@ -15,9 +15,17 @@ interface ChatTabProps {
   onStopSpeech: () => void
   onClearHistory: () => void
   onEmotion: (emotion: Emotion) => void
+  onAction: (action: string) => void
 }
 
 const QUICK_PROMPTS = ['Привет, Биджу!', 'Как дела?', 'Пошути!', 'Что ты умеешь?', 'Меня зовут Дмитрий']
+
+const ACTION_CHIPS = [
+  { id: 'wave', emoji: '👋', label: 'Помахать', hint: 'Биджу помашет рукой' },
+  { id: 'dance', emoji: '💃', label: 'Станцевать', hint: 'Весёлый танец с прыжками и руками' },
+  { id: 'stretch', emoji: '🙆', label: 'Потянуться', hint: 'Сладко потянуться и расправить крылья' },
+  { id: 'spin', emoji: '🌀', label: 'Покрутиться', hint: 'Крутануться вокруг себя' }
+]
 
 function formatTime(ts: number): string {
   try {
@@ -58,20 +66,37 @@ export function ChatTab(props: ChatTabProps): JSX.Element {
   return (
     <div className="chat-tab">
       <div className="chat-toolbar">
-        <div className="emotion-chips">
-          <span className="chips-label">Эмоция:</span>
-          {EMOTIONS.map((emotion) => (
-            <button
-              key={emotion}
-              type="button"
-              className="emotion-chip"
-              title={`Показать эмоцию «${EMOTION_LABELS[emotion]}»`}
-              onClick={() => props.onEmotion(emotion)}
-            >
-              <span>{EMOTION_EMOJI[emotion]}</span>
-              <span>{EMOTION_LABELS[emotion]}</span>
-            </button>
-          ))}
+        <div className="chat-toolbar-left">
+          <div className="emotion-chips">
+            <span className="chips-label">Эмоция:</span>
+            {EMOTIONS.map((emotion) => (
+              <button
+                key={emotion}
+                type="button"
+                className="emotion-chip"
+                title={`Показать эмоцию «${EMOTION_LABELS[emotion]}»`}
+                onClick={() => props.onEmotion(emotion)}
+              >
+                <span>{EMOTION_EMOJI[emotion]}</span>
+                <span>{EMOTION_LABELS[emotion]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="emotion-chips action-chips">
+            <span className="chips-label">Действия:</span>
+            {ACTION_CHIPS.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className="emotion-chip action-chip"
+                title={action.hint}
+                onClick={() => props.onAction(action.id)}
+              >
+                <span>{action.emoji}</span>
+                <span>{action.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
         <div className="chat-toolbar-actions">
           <Button variant="ghost" small onClick={props.onStopSpeech} title="Остановить текущую озвучку">

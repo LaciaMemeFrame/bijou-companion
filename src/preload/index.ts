@@ -26,6 +26,7 @@ const api: BijouApi = {
   stopSpeech: () => ipcRenderer.invoke(IPC.chatStopSpeech),
   clearHistory: () => ipcRenderer.invoke(IPC.chatClearHistory),
   showEmotion: (emotion: string) => ipcRenderer.invoke(IPC.chatEmotion, emotion),
+  playAction: (action: string) => ipcRenderer.invoke(IPC.chatAction, action),
   testTts: (text: string) => ipcRenderer.invoke(IPC.voiceTestTts, text),
   transcribe: (audio: Uint8Array, mime: string) => ipcRenderer.invoke(IPC.voiceTranscribe, audio, mime),
   pingVoice: () => ipcRenderer.invoke(IPC.voicePing),

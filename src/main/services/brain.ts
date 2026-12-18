@@ -60,7 +60,8 @@ const OPENCODE_ONLY_TOOLS = new Set([
   'open_url',
   'open_app',
   'open_folder',
-  'take_screenshot'
+  'take_screenshot',
+  'play_animation'
 ])
 
 /**
@@ -68,7 +69,7 @@ const OPENCODE_ONLY_TOOLS = new Set([
  * (an extra CLI call). Normal chatter goes straight to the persona response.
  */
 const PC_ACTION_HINT_RE =
-  /(откр(ой|ыть|ой-ка)|закр(ой|ыть)|запуст(и|ить)|включ(и|ить)|выключ(и|ить)|созда(й|ть)|запиш(и|и)|прочита(й|ть)|покаж(и|и)|найд(и|и)|удал(и|ить)|перемест(и|ить)|переимену(й|ть)|скопиру(й|ть)|выполн(и|ить)|нажм(и|и)|набер(и|и)|скриншот|скрин|снимок|проводник|папк|файл|диск|каталог|ссылк|сайт|браузер|программ|приложен|команд|терминал|powershell|редактор|реестр|настройк|компьютер|рабоч\w* стол|калькулятор|блокнот|notepad|explorer|excel|word|steam|discord|telegram|телеграм|youtube|ютуб|\bopen\b|\blaunch\b|\bscreenshot\b|\bfolder\b|\bfile\b|\bdesktop\b|\bterminal\b)/i
+  /(откр(ой|ыть|ой-ка)|закр(ой|ыть)|запуст(и|ить)|включ(и|ить)|выключ(и|ить)|созда(й|ть)|запиш(и|и)|прочита(й|ть)|покаж(и|и)|найд(и|и)|удал(и|ить)|перемест(и|ить)|переимену(й|ть)|скопиру(й|ть)|выполн(и|ить)|нажм(и|и)|набер(и|и)|скриншот|скрин|снимок|проводник|папк|файл|диск|каталог|ссылк|сайт|браузер|программ|приложен|команд|терминал|powershell|редактор|реестр|настройк|компьютер|рабоч\w* стол|калькулятор|блокнот|notepad|explorer|excel|word|steam|discord|telegram|телеграм|youtube|ютуб|станц|потанц|помаши|помаха|махни|потянись|потянуться|покружись|кружись|поклонись|обними|\bopen\b|\blaunch\b|\bscreenshot\b|\bfolder\b|\bfile\b|\bdesktop\b|\bterminal\b|\bdance\b|\bwave\b|\bstretch\b|\bspin\b)/i
 
 const DEMO_DEFAULT = [
   '[emotion:smirk] Я бы ответила что-то умное, но у меня в демо-режиме вместо мозгов — блестящий кристалл. Подключи API-ключ в настройках, и я развернусь на полную!',
@@ -375,6 +376,7 @@ ${toolLines}
 - «открой проводник» / «открой папку» → open_app {"app":"explorer"} или open_folder {"path":"..."}; алиасы путей: desktop, documents, downloads, home.
 - «открой сайт/ютуб/ссылку» → open_url {"url":"https://..."} (добавь https://, если схемы нет).
 - «сделай скриншот» → take_screenshot {}.
+- «станцуй / потанцуй» → play_animation {"action":"dance"}; «помаши рукой / помаши» → play_animation {"action":"wave"}; «потянись» → play_animation {"action":"stretch"}; «покружись / крутанись» → play_animation {"action":"spin"}.
 - «какие файлы в папке X» → list_directory {"path":"..."}.
 - «прочитай файл» → read_file; «создай/запиши файл» → write_file; «удали» → delete_path (в корзину).
 - «выполни команду» → run_shell {"command":"...","reason":"..."}.

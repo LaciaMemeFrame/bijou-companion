@@ -315,6 +315,21 @@ export class AvatarStage {
     }
   }
 
+  /** Procedural animation requested from the UI or by the play_animation tool. */
+  playAction(action: string): void {
+    this.avatar?.playAction?.(action)
+  }
+
+  /** Drag reaction: dangling arms, wing flutter and a small landing bounce on release. */
+  setDragging(dragging: boolean): void {
+    this.avatar?.setDragging?.(dragging)
+  }
+
+  /** Short surprised reaction to a click on the avatar. */
+  poke(): void {
+    this.avatar?.poke?.()
+  }
+
   /** True when the ray through the pointer hits any visible part of the avatar. */
   hitTest(clientX: number, clientY: number): boolean {
     if (!this.avatar) return false

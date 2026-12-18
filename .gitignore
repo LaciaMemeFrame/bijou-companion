@@ -1,0 +1,72 @@
+# Dependencies & builds
+node_modules/
+out/
+dist/
+release/
+build/.tmp/
+*.tsbuildinfo
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+config.local.*
+*.local.json
+
+# Heavy 3D assets, weights & voice models
+assets/model/*
+!assets/model/README.md
+!assets/model/ATTRIBUTION.md
+assets/models/
+assets/voices/
+models/
+weights/
+checkpoints/
+*.glb
+*.gltf
+*.fbx
+*.vrm
+*.zip
+*.7z
+*.rar
+*.gguf
+*.safetensors
+*.ckpt
+*.onnx
+*.bin
+*.pt
+*.pth
+*.npy
+*.npz
+*.tar
+*.tar.gz
+
+# Python sidecar
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Runtime data & caches
+data/
+logs/
+*.log
+.cache/
+.tmp/
+tmp/
+smoke-out/
+test-results/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
